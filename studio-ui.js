@@ -1,0 +1,576 @@
+/*
+ * Depth Studio Web — screen parts shared by 深度潛水 and 泳池平潛 (app 1.5.1 layout):
+ * the preview stage (video + HUD canvas, 版型, 排版, drag with centre snapping), playback controls,
+ * 預設1／預設2, 03 HUD 外觀與自由排版 (size, rotation, 字體顏色／陰影／對比, opacity, font size,
+ * offset), 04 顯示與隱藏, 05 姓名與國旗 and 06 輸出影片.
+ *
+ * Desktop layout: the stage stays on the left (sticky, sized to the screen height), so it is
+ * always in view while adjusting settings — the web counterpart of the app's floating and docked
+ * previews.
+ */
+(function () {
+  'use strict';
+  const H = window.DSHud;
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, attrs = {}, ...children) => {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === 'class') node.className = v;
+      else if (k === 'text') node.textContent = v;
+      else if (k === 'html') node.innerHTML = v;
+      else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+      else if (v === true) node.setAttribute(k, '');
+      else node.setAttribute(k, v);
+    }
+    for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) node.append(c.nodeType ? c : document.createTextNode(String(c)));
+    return node;
+  };
+
+  /** Child list without null / false entries (replaceChildren would print them as text). */
+  const clean = (...nodes) => nodes.flat().filter((n) => n !== null && n !== undefined && n !== false);
+
+  const flagCache = {};
+  function flagImage(country, onload) {
+    const src = (typeof FLAG_IMAGES !== 'undefined') && FLAG_IMAGES[country];
+    if (!src) return null;
+    if (!flagCache[country]) {
+      const img = new Image();
+      img.onload = () => onload && onload();
+      img.src = src;
+      flagCache[country] = img;
+    }
+    const img = flagCache[country];
+    return img.complete && img.naturalWidth ? img : null;
+  }
+
+  /**
+   * Draws all visible HUD fields. `render(id, unit, k, style, W, H)` returns {field, live?} or null.
+   * Returns hit boxes (device pixels) for the layout editor.
+   */
+  function composeHud(ctx, W, Hh, settings, model, render) {
+    const unit = H.unitOf(W, Hh);
+    const boxes = [];
+    for (const item of model.items) {
+      const id = item.id;
+      if (!(settings.visibility[id] ?? true)) continue;
+      const t = settings.transforms[id] || { scale: 1, rotation: 0 };
+      const k = t.scale * settings.fontScale;
+      const out = render(id, unit, k, model.styleOf(settings, id), W, Hh);
+      if (!out || !out.field) continue;
+      const p = settings.positions[id] || { x: 50, y: 50 };
+      const cx = W * p.x / 100;
+      const cy = Hh * H.clamp(p.y + settings.verticalOffset, 0, 100) / 100;
+      const box = H.placeField(ctx, out.field, cx, cy, t.rotation, settings.opacity, out.live);
+      box.id = id;
+      boxes.push(box);
+    }
+    return boxes;
+  }
+
+  class Studio {
+    /**
+     * opts: { prefix, model, settings, typeKey, typeTitle, typeOptions, identityNote, identityTitle,
+     *         identitySubtitle, renderField(id, unit, k, style, ctx), previewReady(), exportJob(),
+     *         onStatus(text), onSettings(), emptyTitle, extraPreview }
+     */
+    constructor(opts) {
+      this.o = opts;
+      this.model = opts.model;
+      this.settings = opts.settings;
+      this.selected = opts.initialSelected;
+      this.editing = true;
+      this.aspect = 'original';
+      this.videoFile = null;
+      this.videoURL = null;
+      this.videoSize = null;
+      this.currentTime = 0;
+      this.duration = 0;
+      this.active = false;
+      this.boxes = [];
+      this.drag = null;
+      this.drawQueued = false;
+      this.fieldCache = new H.FieldCache(300);
+    }
+
+    /* ---------- building ---------- */
+    buildLeft(host) {
+      const p = this.o.prefix;
+      this.editBtn = el('button', { class: 'pill on', type: 'button', id: `${p}EditLayout`, onclick: () => this.setEditing(!this.editing) }, '排版：開');
+      this.presetRow = el('div', { class: 'preset-grid', id: `${p}Presets` });
+      this.aspectRow = el('div', { class: 'aspect-row', id: `${p}AspectRow`, hidden: true },
+        el('span', { class: 'mini-label', text: '輸出版型' }),
+        ...H.ASPECTS.map((a) => el('button', { type: 'button', class: 'aspect', 'data-aspect': a.id, 'aria-label': `輸出版型 ${a.title}`, onclick: () => this.setAspect(a.id) }, a.title)));
+      this.video = el('video', { id: `${p}Video`, playsinline: true, preload: 'auto', hidden: true });
+      this.canvas = el('canvas', { id: `${p}HudCanvas`, class: 'hud-canvas editing', 'aria-label': 'HUD 預覽' });
+      this.empty = el('div', { class: 'stage-empty', id: `${p}Empty` },
+        el('div', {}, el('div', { class: 'stage-icon', text: '◉' }), el('b', { text: this.o.emptyTitle }), el('p', { class: 'sub', text: 'HUD 位置可先在畫面上調整' })));
+      this.stage = el('div', { class: 'stage', id: `${p}Stage` }, this.empty, this.video, this.canvas);
+      this.playBtn = el('button', { class: 'secondary', type: 'button', id: `${p}Play`, disabled: true, 'aria-label': '播放／暫停', onclick: () => this.togglePlay() }, '▶');
+      this.seek = el('input', { type: 'range', id: `${p}Seek`, min: '0', max: '0.1', step: '0.001', value: '0', disabled: true, 'aria-label': '影片時間',
+        oninput: (e) => this.seekTo(Number(e.target.value)) });
+      this.readout = el('span', { class: 'readout', id: `${p}Readout`, text: '00:00 / 00:00' });
+      this.stepBtns = [-0.5, -0.033, 0.033, 0.5].map((s) => el('button', { type: 'button', class: 'secondary', 'data-step': String(s), disabled: true,
+        onclick: () => this.step(s) }, (s > 0 ? '+' : '') + s + 's'));
+      host.append(
+        el('div', { class: 'panel-head' }, el('div', {}, el('h2', { text: '影像與 HUD 預覽' }),
+          el('p', { class: 'sub tight', text: '排版開啟時可直接拖曳任一 HUD 欄位；點選後可在 03 調整大小與旋轉。' })), this.editBtn),
+        this.presetRow, this.aspectRow, this.stage,
+        el('div', { class: 'transport' }, this.playBtn, this.seek, this.readout),
+        el('div', { class: 'actions steps' }, ...this.stepBtns),
+        el('p', { class: 'kbd-help', html: '鍵盤：<kbd>空白鍵</kbd> 播放／暫停　<kbd>←</kbd><kbd>→</kbd> 約一格（0.033 秒）　<kbd>Shift</kbd>＋<kbd>←</kbd><kbd>→</kbd> 0.5 秒' }));
+      this.bindStage();
+      this.renderPresets();
+    }
+
+    buildAppearance(host) {
+      const p = this.o.prefix;
+      this.itemSelect = el('select', { id: `${p}ItemSelect`, onchange: (e) => this.select(e.target.value) },
+        ...this.model.items.map((i) => el('option', { value: i.id, text: i.title })));
+      const slider = (id, label, min, max, step, oninput) => {
+        const val = el('b', { id: `${id}Val` });
+        const input = el('input', { id, type: 'range', min: String(min), max: String(max), step: String(step), oninput });
+        return { row: el('div', { class: 'field' }, el('label', { for: id }, label, ' ', val), input), input, val };
+      };
+      this.editToggle = el('input', { type: 'checkbox', id: `${p}FreeLayout`, checked: true, onchange: (e) => this.setEditing(e.target.checked) });
+      this.sScale = slider(`${p}ItemScale`, '項目大小', 30, 300, 1, (e) => { this.updateTransform({ scale: Number(e.target.value) / 100 }); });
+      this.sRot = slider(`${p}ItemRotation`, '旋轉角度', 0, 359, 1, (e) => { this.updateTransform({ rotation: H.normalizeRotation(Number(e.target.value), false) }); });
+      this.colorInput = el('input', { type: 'color', id: `${p}StyleColor`, oninput: (e) => this.updateStyle({ color: H.fromHex(e.target.value) }) });
+      this.originalColorBtn = el('button', { type: 'button', class: 'secondary mini', id: `${p}StyleOriginal`, onclick: () => this.updateStyle({ color: null }) }, '原色');
+      this.sShadow = slider(`${p}StyleShadow`, '陰影', 0, 100, 1, (e) => this.updateStyle({ shadow: Number(e.target.value) / 100 }));
+      this.sContrast = slider(`${p}StyleContrast`, '對比', 50, 150, 1, (e) => this.updateStyle({ contrast: Number(e.target.value) / 100 }));
+      this.styleTitle = el('div', { class: 'mini-label', id: `${p}StyleTitle` });
+      this.styleResetBtn = el('button', { type: 'button', class: 'secondary mini', id: `${p}StyleReset`, onclick: () => this.updateStyle(null) }, '重設此欄位樣式');
+      this.sOpacity = slider(`${p}Opacity`, 'HUD 透明度', 20, 100, 1, (e) => this.setSetting('opacity', Number(e.target.value) / 100));
+      this.sFont = slider(`${p}Font`, 'HUD 字體大小', 70, 140, 1, (e) => this.setSetting('fontScale', Number(e.target.value) / 100));
+      this.sOffset = slider(`${p}Offset`, 'HUD 整體垂直偏移', -15, 25, 1, (e) => this.setSetting('verticalOffset', Number(e.target.value)));
+      this.presetNote = el('span', { class: 'mini-label', id: `${p}PresetNote` });
+      this.clearPresetBtn = el('button', { type: 'button', class: 'secondary mini', id: `${p}ClearPreset1`, onclick: () => {
+        this.model.clearPreset(1); this.renderPresets(); this.status('已清除預設1；「恢復預設位置」會回到原廠排版。');
+      } }, '改回原廠預設');
+      host.append(
+        el('label', { class: 'toggle-row' }, this.editToggle, el('span', { text: '開啟任意排版' })),
+        el('p', { class: 'sub tight', text: '與預覽區的「排版」按鈕同步；開啟後所有 HUD 欄位都可以直接拖曳。' }),
+        el('div', { class: 'transform-panel' },
+          el('div', { class: 'field' }, el('label', { for: `${p}ItemSelect`, text: '目前編輯項目' }), this.itemSelect),
+          this.sScale.row, this.sRot.row,
+          el('div', { class: 'actions' }, ...[0, 90, 180, 270].map((a) => el('button', { type: 'button', class: 'secondary', 'data-angle': String(a), onclick: () => this.setRotation(a, true) }, `${a}°`))),
+          el('div', { class: 'actions', style: 'margin-top:8px' },
+            el('button', { type: 'button', class: 'secondary', id: `${p}RotateLeft`, onclick: () => this.setRotation(this.cur().rotation - 90, true) }, '逆時針 90°'),
+            el('button', { type: 'button', class: 'secondary', id: `${p}RotateRight`, onclick: () => this.setRotation(this.cur().rotation + 90, true) }, '順時針 90°'),
+            el('button', { type: 'button', class: 'secondary', id: `${p}ResetItem`, onclick: () => this.updateTransform({ scale: 1, rotation: 0 }) }, '重設此項目')),
+          el('div', { class: 'divider' }),
+          this.styleTitle,
+          el('div', { class: 'actions', style: 'align-items:center' }, el('label', { class: 'color-label', for: `${p}StyleColor` }, '字體顏色 ', this.colorInput), this.originalColorBtn),
+          this.sShadow.row, this.sContrast.row,
+          el('div', { class: 'actions' },
+            el('button', { type: 'button', class: 'secondary mini', id: `${p}StyleApplyAll`, onclick: () => this.applyStyleToAll() }, '套用到所有欄位'),
+            this.styleResetBtn)),
+        this.sOpacity.row, this.sFont.row, this.sOffset.row,
+        el('div', { class: 'actions' },
+          el('button', { type: 'button', id: `${p}ResetLayout`, onclick: () => { this.settings = this.model.restoreDefaultPositions(this.settings); this.changed(); this.status(this.model.savedSlots().includes(1) ? '已恢復預設1 的位置、大小與角度。' : '所有 HUD 項目已恢復原廠位置、大小與角度。'); } }, '恢復預設位置'),
+          el('button', { type: 'button', class: 'secondary', id: `${p}ResetAppearance`, onclick: () => this.resetAppearance() }, '重設外觀')),
+        el('div', { class: 'actions', style: 'align-items:center' }, this.presetNote, this.clearPresetBtn),
+        el('p', { class: 'snap-note', text: '排版模式開啟時，直接拖曳預覽中的任一 HUD 欄位；位置會依畫面比例儲存，項目中心會吸附到畫面正中央（依目前版型）及其他可見欄位。' }));
+    }
+
+    buildVisibility(host) {
+      const p = this.o.prefix;
+      this.visList = el('div', { class: 'visibility-list', id: `${p}Visibility` });
+      host.append(el('div', { class: 'visibility-actions' },
+        el('button', { type: 'button', class: 'secondary', id: `${p}ShowAll`, onclick: () => this.setAllVisible(true) }, '全部顯示'),
+        el('button', { type: 'button', class: 'secondary', id: `${p}HideAll`, onclick: () => this.setAllVisible(false) }, '全部隱藏')), this.visList);
+    }
+
+    buildIdentity(host) {
+      const p = this.o.prefix;
+      this.nameInput = el('input', { id: `${p}Name`, type: 'text', maxlength: '30', autocomplete: 'off', placeholder: 'name', class: 'text-input',
+        oninput: (e) => { this.settings.displayName = Array.from(e.target.value).slice(0, 30).join(''); this.changed(false); } });
+      this.countrySelect = el('select', { id: `${p}Country`, onchange: (e) => { this.settings.country = e.target.value; this.changed(false); } },
+        ...Object.keys(COUNTRY_NAMES).map((id) => el('option', { value: id, text: COUNTRY_NAMES[id] })));
+      this.sIdentity = (() => {
+        const val = el('b', { id: `${p}IdentityScaleVal` });
+        const input = el('input', { id: `${p}IdentityScale`, type: 'range', min: '60', max: '180', step: '1',
+          oninput: (e) => { this.settings.identityScale = Number(e.target.value) / 100; this.changed(false); } });
+        return { row: el('div', { class: 'field' }, el('label', { for: `${p}IdentityScale` }, this.o.identityScaleTitle, ' ', val), input), input, val };
+      })();
+      const nodes = [
+        el('div', { class: 'field' }, el('label', { for: `${p}Name`, text: '姓名（最多 30 字）' }), this.nameInput),
+        el('div', { class: 'field' }, el('label', { for: `${p}Country`, text: '國家／地區' }), this.countrySelect),
+      ];
+      if (this.o.typeOptions && this.o.typeInIdentity) {
+        this.typeSelect = el('select', { id: `${p}Type`, onchange: (e) => { this.settings[this.o.typeKey] = e.target.value; this.changed(false); } },
+          ...this.o.typeOptions.map((t) => el('option', { value: t, text: t })));
+        nodes.push(el('div', { class: 'field' }, el('label', { for: `${p}Type`, text: this.o.typeTitle }), this.typeSelect));
+      }
+      nodes.push(this.sIdentity.row, el('p', { class: 'name-field-note', text: this.o.identityNote }));
+      host.append(...nodes);
+    }
+
+    buildExport(host, intro) {
+      const p = this.o.prefix;
+      this.spec = el('div', { class: 'export-spec', id: `${p}ExportSpec` });
+      this.exportBtn = el('button', { type: 'button', id: `${p}ExportBtn`, class: 'export-btn', disabled: true, onclick: () => this.startExport() }, '輸出影片（另存新檔）');
+      this.exportProgress = el('progress', { id: `${p}ExportProgress`, max: '100', value: '0', hidden: true, class: 'export-progress' });
+      this.exportElapsed = el('div', { class: 'export-note', id: `${p}ExportElapsed`, 'aria-live': 'polite' });
+      this.exportDownload = el('a', { id: `${p}ExportDownload`, role: 'button', class: 'download-link', style: 'display:none' }, '下載輸出影片');
+      this.exportInfo = el('div', { class: 'export-note', id: `${p}ExportInfo`, text: '依來源影片畫質輸出 MP4（4K 來源輸出 4K、1080P 來源輸出 1080P）；完成後下載為新的檔案，原始影片不變。' });
+      this.errorBox = el('div', { class: 'error', id: `${p}Error`, hidden: true });
+      this.statusBox = el('div', { class: 'status', id: `${p}Status` });
+      host.append(el('p', { class: 'sub', text: intro }), this.spec, el('div', { class: 'actions' }, this.exportBtn),
+        el('div', { class: 'keeps-original', text: '✓ 輸出影片不會覆蓋原始影片。' }),
+        this.exportProgress, this.exportElapsed, el('div', { class: 'actions', style: 'margin-top:8px' }, this.exportDownload), this.exportInfo,
+        this.errorBox, this.statusBox);
+    }
+
+    /* ---------- state sync ---------- */
+    refreshControls() {
+      const s = this.settings;
+      this.itemSelect.value = this.selected;
+      const t = this.cur();
+      this.sScale.input.value = String(Math.round(t.scale * 100)); this.sScale.val.textContent = `${Math.round(t.scale * 100)}%`;
+      this.sRot.input.value = String(Math.round(t.rotation)); this.sRot.val.textContent = `${Math.round(t.rotation)}°`;
+      const style = this.model.styleOf(s, this.selected);
+      const title = this.model.items.find((i) => i.id === this.selected)?.title || '';
+      this.styleTitle.textContent = `「${title}」的字體顏色、陰影與對比`;
+      const original = H.COLORS[this.model.originalColor(this.selected)] || H.COLORS.white;
+      this.colorInput.value = H.toHex(style.color || original);
+      this.originalColorBtn.disabled = !style.color;
+      this.sShadow.input.value = String(Math.round(style.shadow * 100)); this.sShadow.val.textContent = `${Math.round(style.shadow * 100)}%`;
+      this.sContrast.input.value = String(Math.round(style.contrast * 100)); this.sContrast.val.textContent = `${Math.round(style.contrast * 100)}%`;
+      this.styleResetBtn.disabled = H.isDefaultStyle(style);
+      this.sOpacity.input.value = String(Math.round(s.opacity * 100)); this.sOpacity.val.textContent = `${Math.round(s.opacity * 100)}%`;
+      this.sFont.input.value = String(Math.round(s.fontScale * 100)); this.sFont.val.textContent = `${Math.round(s.fontScale * 100)}%`;
+      this.sOffset.input.value = String(Math.round(s.verticalOffset)); this.sOffset.val.textContent = `${Math.round(s.verticalOffset)}%`;
+      if (document.activeElement !== this.nameInput) this.nameInput.value = s.displayName;
+      this.countrySelect.value = s.country;
+      if (this.typeSelect) this.typeSelect.value = s[this.o.typeKey];
+      this.sIdentity.input.value = String(Math.round(s.identityScale * 100)); this.sIdentity.val.textContent = `${Math.round(s.identityScale * 100)}%`;
+      this.renderVisibility();
+      this.renderPresets();
+      this.renderSpec();
+    }
+    renderVisibility() {
+      this.visList.replaceChildren(...clean(...this.model.items.map((item) => {
+        const input = el('input', { type: 'checkbox', onchange: () => {
+          this.settings.visibility[item.id] = input.checked;
+          this.changed(false);
+          this.status(`${item.title}${input.checked ? '：已顯示' : '：已隱藏'}。`);
+        } });
+        input.checked = this.settings.visibility[item.id] ?? true;
+        return el('label', { class: 'visibility-toggle' }, input, el('span', { text: item.title }));
+      })));
+    }
+    renderPresets() {
+      const saved = this.model.savedSlots();
+      const p = this.o.prefix;
+      this.presetRow.replaceChildren(...clean(
+        ...[1, 2].map((slot) => el('button', { type: 'button', class: 'preset-save', id: `${p}SavePreset${slot}`, onclick: () => this.confirmSavePreset(slot) }, `📌 將目前排版設為預設${slot}`)),
+        ...[1, 2].map((slot) => el('button', { type: 'button', class: 'preset-apply' + (saved.includes(slot) ? ' saved' : ''), id: `${p}ApplyPreset${slot}`,
+          disabled: !saved.includes(slot), onclick: () => this.applyPreset(slot) }, saved.includes(slot) ? `預設${slot}` : `預設${slot}（未設定）`))));
+      if (this.presetNote) {
+        this.presetNote.textContent = saved.includes(1) ? '目前預設：預設1（你設定的排版）' : '目前預設：原廠排版';
+        this.clearPresetBtn.hidden = !saved.includes(1);
+      }
+    }
+    renderSpec() {
+      if (!this.spec) return;
+      if (!this.videoFile) { this.spec.textContent = '輸出規格：匯入影片後依來源畫質決定（最高 4K）'; return; }
+      if (!this.videoSize) { this.spec.textContent = `輸出規格：${this.aspectTitle()}・正在讀取來源畫質…`; return; }
+      const size = H.ExportSizing.renderSize(this.stageRatio(), this.videoSize.w, this.videoSize.h);
+      this.spec.textContent = `輸出規格：${this.aspectTitle()}・${size.width} × ${size.height}（${H.ExportSizing.qualityLabel(size.width, size.height)}，依來源畫質）`;
+    }
+    aspectTitle() { return H.ASPECTS.find((a) => a.id === this.aspect)?.title || '原始'; }
+
+    /* ---------- settings changes ---------- */
+    cur() { return this.settings.transforms[this.selected] || { scale: 1, rotation: 0 }; }
+    changed(refresh = true) {
+      this.settings = this.model.merge(this.settings);
+      if (!this.model.save(this.settings)) this.status('瀏覽器未允許儲存 HUD 設定；本次操作仍可使用。');
+      if (refresh) this.refreshControls(); else this.renderSpec();
+      if (this.o.onSettings) this.o.onSettings();
+      this.requestDraw();
+    }
+    select(id) {
+      if (!this.model.items.some((i) => i.id === id)) return;
+      this.selected = id;
+      this.refreshControls();
+      this.requestDraw();
+    }
+    updateTransform(patch) { this.settings.transforms[this.selected] = { ...this.cur(), ...patch }; this.changed(); }
+    setRotation(value, snapRight) { this.updateTransform({ rotation: H.normalizeRotation(value, snapRight) }); }
+    setSetting(key, value) { this.settings[key] = value; this.changed(); }
+    updateStyle(patch) {
+      const style = patch === null ? { ...H.DEFAULT_STYLE } : { ...this.model.styleOf(this.settings, this.selected), ...patch };
+      this.model.setStyle(this.settings, this.selected, style);
+      this.changed();
+    }
+    applyStyleToAll() {
+      const style = this.model.styleOf(this.settings, this.selected);
+      for (const item of this.model.items) this.model.setStyle(this.settings, item.id, style);
+      this.changed();
+      this.status(`已將「${this.model.items.find((i) => i.id === this.selected)?.title || ''}」的字體顏色、陰影與對比套用到所有欄位。`);
+    }
+    setAllVisible(visible) {
+      for (const item of this.model.items) this.settings.visibility[item.id] = visible;
+      this.changed();
+      this.status(visible ? '所有 HUD 資訊已顯示。' : '所有 HUD 資訊已隱藏。');
+    }
+    resetAppearance() {
+      const keep = this.o.keepOnReset ? this.o.keepOnReset(this.settings) : {};
+      this.settings = this.model.restoreDefaultPositions({ ...this.model.builtIn(), ...keep });
+      this.changed();
+    }
+    confirmSavePreset(slot) {
+      const message = slot === 1
+        ? '儲存目前的位置、大小、旋轉、顯示欄位與字體顏色／陰影／對比。之後按「預設1」或「恢復預設位置」就會回到這個排版，重新開啟網頁也一樣。'
+        : '儲存目前的位置、大小、旋轉、顯示欄位與字體顏色／陰影／對比。之後按「預設2」就會套用這個排版，重新開啟網頁也一樣。';
+      if (!window.confirm(`將目前排版設為預設${slot}？\n\n${message}`)) return;
+      if (!this.model.savePreset(this.settings, slot)) { this.status('瀏覽器未允許儲存預設排版。'); return; }
+      this.renderPresets();
+      this.status(slot === 1
+        ? '已將目前排版設為預設1；之後按「預設1」或「恢復預設位置」會回到這個排版，重新開啟網頁也一樣。'
+        : '已將目前排版設為預設2；之後按「預設2」會套用這個排版，重新開啟網頁也一樣。');
+    }
+    applyPreset(slot) {
+      const next = this.model.applyPreset(this.settings, slot);
+      if (!next) { this.status(`預設${slot} 尚未設定；請先按「將目前排版設為預設${slot}」。`); return; }
+      this.settings = next;
+      this.changed();
+      this.status(`已套用預設${slot}。`);
+    }
+    setEditing(on) {
+      this.editing = on;
+      this.editBtn.textContent = on ? '排版：開' : '排版：關';
+      this.editBtn.classList.toggle('on', on);
+      if (this.editToggle) this.editToggle.checked = on;
+      this.canvas.classList.toggle('editing', on);
+      this.requestDraw();
+    }
+    setAspect(id) {
+      this.aspect = id;
+      this.aspectRow.querySelectorAll('.aspect').forEach((b) => b.classList.toggle('on', b.dataset.aspect === id));
+      this.fieldCache.clear();
+      this.layoutStage();
+      this.renderSpec();
+    }
+    status(text) { if (this.o.onStatus) this.o.onStatus(text); }
+
+    /* ---------- stage ---------- */
+    stageRatio() {
+      const src = this.videoSize ? this.videoSize.w / this.videoSize.h : null;
+      return this.videoFile ? H.aspectRatio(this.aspect, src) : 9 / 16;
+    }
+    layoutStage() {
+      if (!this.active) return;
+      const ratio = this.stageRatio();
+      const left = this.stage.parentElement;
+      const desktop = window.matchMedia('(min-width: 1100px)').matches;
+      let w, h;
+      if (desktop) {
+        const top = this.stage.getBoundingClientRect().top - left.getBoundingClientRect().top;
+        const reserve = 150; // playback controls under the stage
+        const availH = Math.max(360, window.innerHeight - 40 - top - reserve);
+        const maxW = Math.min(window.innerWidth * 0.5, 980);
+        h = Math.min(availH, maxW / ratio);
+        w = h * ratio;
+      } else {
+        w = left.clientWidth - 2;
+        h = Math.min(w / ratio, window.innerHeight * 0.75);
+        w = h * ratio;
+      }
+      this.stage.style.width = `${Math.round(w)}px`;
+      this.stage.style.height = `${Math.round(h)}px`;
+      this.requestDraw();
+    }
+    requestDraw() {
+      if (this.drawQueued) return;
+      this.drawQueued = true;
+      requestAnimationFrame(() => this.drawPreview());
+    }
+    drawPreview() {
+      this.drawQueued = false;
+      if (!this.active) return;
+      const rect = this.canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      const W = Math.round(rect.width * dpr), Hh = Math.round(rect.height * dpr);
+      if (this.canvas.width !== W || this.canvas.height !== Hh) { this.canvas.width = W; this.canvas.height = Hh; }
+      const ctx = this.canvas.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, W, Hh);
+      const render = this.o.previewRenderer(this);
+      this.boxes = composeHud(ctx, W, Hh, this.settings, this.model, render);
+      this.dpr = dpr;
+      if (this.editing) {
+        ctx.save(); ctx.scale(1, 1);
+        H.drawEditorMarks(ctx, W, Hh, this.boxes, this.settings, this.selected);
+        ctx.restore();
+      }
+    }
+    bindStage() {
+      const c = this.canvas;
+      const local = (e) => { const r = c.getBoundingClientRect(); const dpr = this.dpr || 1; return { x: (e.clientX - r.left) * dpr, y: (e.clientY - r.top) * dpr, r }; };
+      c.addEventListener('pointerdown', (e) => {
+        if (!this.editing) { if (this.videoFile) this.togglePlay(); return; }
+        const pt = local(e);
+        const id = H.hitTest(this.boxes, pt.x, pt.y);
+        if (!id) return;
+        e.preventDefault();
+        this.select(id);
+        this.drag = { id, sx: e.clientX, sy: e.clientY, origin: { ...this.settings.positions[id] }, moved: false };
+        c.setPointerCapture(e.pointerId);
+        c.classList.add('dragging');
+      });
+      c.addEventListener('pointermove', (e) => {
+        if (!this.drag) {
+          if (this.editing) { const pt = local(e); c.style.cursor = H.hitTest(this.boxes, pt.x, pt.y) ? 'grab' : 'default'; }
+          return;
+        }
+        const r = c.getBoundingClientRect();
+        const dx = e.clientX - this.drag.sx, dy = e.clientY - this.drag.sy;
+        if (!this.drag.moved && Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+        this.drag.moved = true;
+        const others = this.model.items.filter((i) => i.id !== this.drag.id && (this.settings.visibility[i.id] ?? true)).map((i) => this.settings.positions[i.id]);
+        this.settings.positions[this.drag.id] = H.snap(this.drag.origin.x + dx / r.width * 100, this.drag.origin.y + dy / r.height * 100,
+          this.settings.verticalOffset, others);
+        this.requestDraw();
+      });
+      const end = (e) => {
+        if (!this.drag) return;
+        const moved = this.drag.moved;
+        this.drag = null;
+        c.classList.remove('dragging');
+        try { c.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+        if (moved) this.changed(false);
+      };
+      c.addEventListener('pointerup', end);
+      c.addEventListener('pointercancel', end);
+      const v = this.video;
+      const tick = () => {
+        this.currentTime = v.currentTime || 0;
+        this.updateTime();
+        this.drawPreview();
+        this.raf = v.paused ? null : requestAnimationFrame(tick);
+      };
+      const sync = () => { this.currentTime = v.currentTime || 0; this.updateTime(); this.requestDraw(); };
+      v.addEventListener('play', () => { if (!this.raf) this.raf = requestAnimationFrame(tick); this.updateTime(); });
+      v.addEventListener('pause', sync);
+      v.addEventListener('seeked', sync);
+      v.addEventListener('timeupdate', () => { if (v.paused) sync(); });
+      v.addEventListener('loadedmetadata', () => {
+        this.duration = Number.isFinite(v.duration) ? v.duration : 0;
+        this.videoSize = v.videoWidth && v.videoHeight ? { w: v.videoWidth, h: v.videoHeight } : null;
+        this.layoutStage();
+        this.renderSpec();
+        sync();
+        if (this.o.onVideoReady) this.o.onVideoReady();
+      });
+      v.addEventListener('error', () => { if (this.videoFile && this.o.onVideoError) this.o.onVideoError(); });
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.requestDraw()).observe(this.canvas);
+      window.addEventListener('resize', () => this.layoutStage());
+      document.addEventListener('keydown', (e) => {
+        if (!this.active || !this.videoFile || e.defaultPrevented) return;
+        const tag = (e.target && e.target.tagName) || '';
+        if (['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(tag) || document.querySelector('dialog[open]')) return;
+        if (e.code === 'Space') { e.preventDefault(); this.togglePlay(); }
+        else if (e.key === 'ArrowLeft') { e.preventDefault(); this.step(e.shiftKey ? -0.5 : -0.033); }
+        else if (e.key === 'ArrowRight') { e.preventDefault(); this.step(e.shiftKey ? 0.5 : 0.033); }
+      });
+    }
+    loadVideo(file) {
+      this.video.pause();
+      if (this.videoURL) URL.revokeObjectURL(this.videoURL);
+      this.videoFile = file;
+      this.videoURL = URL.createObjectURL(file);
+      this.videoSize = null;
+      this.duration = 0;
+      this.currentTime = 0;
+      this.video.src = this.videoURL;
+      this.video.hidden = false;
+      this.empty.hidden = true;
+      this.aspectRow.hidden = false;
+      this.setAspect(this.aspect);
+      [this.playBtn, this.seek, ...this.stepBtns].forEach((b) => { b.disabled = false; });
+      this.exportDownload.style.display = 'none';
+      this.exportDownload.removeAttribute('href');
+      this.updateTime();
+    }
+    updateTime() {
+      this.readout.textContent = `${H.clock(this.currentTime)} / ${H.clock(this.duration)}`;
+      this.seek.max = String(Math.max(this.duration, 0.1));
+      if (document.activeElement !== this.seek) this.seek.value = String(this.currentTime);
+      this.playBtn.textContent = this.video.paused ? '▶' : '❚❚';
+      if (this.o.onTime) this.o.onTime(this.currentTime);
+    }
+    togglePlay() {
+      if (!this.videoFile) return;
+      if (this.video.paused) {
+        if (this.duration > 0 && this.currentTime >= this.duration - 0.05) this.seekTo(0);
+        this.video.play().catch(() => {});
+      } else this.video.pause();
+    }
+    pause() { if (!this.video.paused) this.video.pause(); }
+    seekTo(t) {
+      if (!this.videoFile) return;
+      const upper = this.duration > 0 ? this.duration : Math.max(0, t);
+      const safe = H.clamp(t, 0, upper);
+      this.video.currentTime = safe;
+      this.currentTime = safe;
+      this.updateTime();
+      this.requestDraw();
+    }
+    step(delta) { if (!this.videoFile) return; this.pause(); this.seekTo(this.currentTime + delta); }
+    /** The exact current video time (for 擷取時間 / 標記). */
+    preciseTime() { return this.videoFile ? (this.video.currentTime || this.currentTime) : 0; }
+    setActive(on) {
+      this.active = on;
+      if (!on) this.pause();
+      else requestAnimationFrame(() => { this.layoutStage(); this.requestDraw(); });
+    }
+
+    /* ---------- export ---------- */
+    async startExport() {
+      if (!this.videoFile || window.DSExport.isBusy()) return;
+      const job = this.o.exportJob();
+      if (!job) return;
+      this.pause();
+      this.exportBtn.textContent = '正在輸出影片…';
+      await window.DSExport.exportVideo({
+        ...job,
+        sourceFile: this.videoFile,
+        originalName: this.videoFile.name,
+        aspect: this.aspect,
+        aspectTitle: this.aspectTitle(),
+        ui: { btn: this.exportBtn, progress: this.exportProgress, elapsed: this.exportElapsed, download: this.exportDownload, info: this.exportInfo, status: this.statusBox },
+      });
+      this.exportBtn.textContent = '輸出影片（另存新檔）';
+      if (this.o.afterExport) this.o.afterExport();
+    }
+  }
+
+  /** 輸入時間 dialog shared by both modes. Resolves with the typed text, or null when cancelled. */
+  const DSDialog = {
+    askTime(title, hint, initial, placeholder) {
+      const dialog = document.getElementById('timeDialog');
+      const input = document.getElementById('timeDialogInput');
+      document.getElementById('timeDialogTitle').textContent = title;
+      document.getElementById('timeDialogHint').textContent = hint;
+      input.value = initial || '';
+      input.placeholder = placeholder || '例如 00:42.3';
+      return new Promise((resolve) => {
+        const form = dialog.querySelector('form');
+        const finish = (value) => { form.removeEventListener('submit', onSubmit); dialog.removeEventListener('cancel', onCancel); if (dialog.open) dialog.close(); resolve(value); };
+        const onSubmit = (e) => { e.preventDefault(); finish(e.submitter && e.submitter.value === 'cancel' ? null : input.value); };
+        const onCancel = (e) => { e.preventDefault(); finish(null); };
+        form.addEventListener('submit', onSubmit);
+        dialog.addEventListener('cancel', onCancel);
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else { finish(window.prompt(title + '\n' + hint, input.value)); return; }
+        setTimeout(() => input.select(), 0);
+      });
+    },
+  };
+  window.DSDialog = DSDialog;
+  window.DSStudio = { Studio, composeHud, flagImage, el, clean };
+})();
