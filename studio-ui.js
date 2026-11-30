@@ -97,7 +97,7 @@
       this.boxes = [];
       this.drag = null;
       this.drawQueued = false;
-      this.fieldCache = new H.FieldCache(300);
+      this.fieldCache = new H.FieldCache(60, 4e6);
     }
 
     /* ---------- building ---------- */
@@ -400,7 +400,8 @@
       if (!this.active) return;
       const rect = this.canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
-      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      // At most 2× pixels: on a 3× iPhone this halves the drawing work with no visible loss.
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
       const W = Math.round(rect.width * dpr), Hh = Math.round(rect.height * dpr);
       if (this.canvas.width !== W || this.canvas.height !== Hh) { this.canvas.width = W; this.canvas.height = Hh; }
       const ctx = this.canvas.getContext('2d');
@@ -464,17 +465,38 @@
       c.addEventListener('pointerup', end);
       c.addEventListener('pointercancel', end);
       const v = this.video;
-      const tick = () => {
-        this.currentTime = v.currentTime || 0;
-        this.updateTime();
-        this.drawPreview();
-        this.raf = v.paused ? null : requestAnimationFrame(tick);
+      // Playback loop (V11.0 fix for iPhone Safari): one HUD redraw per shown video frame
+      // (requestVideoFrameCallback, else animation frames). A frame that fails to draw is skipped
+      // instead of stopping the loop, and the time bar also follows the video's own timeupdate
+      // events, so it keeps moving even when drawing is slow.
+      let loopId = 0;
+      const frame = (mediaTime) => {
+        this.currentTime = Number.isFinite(mediaTime) ? mediaTime : (v.currentTime || 0);
+        try { this.updateTime(); } catch (e) { console.warn('Depth Studio: time display skipped', e); }
+        try { this.drawPreview(); } catch (e) { console.warn('Depth Studio: HUD preview frame skipped', e); }
+      };
+      const startLoop = () => {
+        const id = ++loopId;
+        const running = () => id === loopId && !v.paused && !v.ended;
+        if (typeof v.requestVideoFrameCallback === 'function') {
+          const onFrame = (_now, meta) => { if (id !== loopId) return; frame(meta && meta.mediaTime); if (running()) v.requestVideoFrameCallback(onFrame); };
+          v.requestVideoFrameCallback(onFrame);
+        } else {
+          const onTick = () => { if (id !== loopId) return; frame(); if (running()) requestAnimationFrame(onTick); };
+          requestAnimationFrame(onTick);
+        }
       };
       const sync = () => { this.currentTime = v.currentTime || 0; this.updateTime(); this.requestDraw(); };
-      v.addEventListener('play', () => { if (!this.raf) this.raf = requestAnimationFrame(tick); this.updateTime(); });
-      v.addEventListener('pause', sync);
+      v.addEventListener('play', () => { startLoop(); this.updateTime(); });
+      v.addEventListener('pause', () => { loopId++; sync(); });
+      v.addEventListener('ended', () => { loopId++; sync(); });
       v.addEventListener('seeked', sync);
-      v.addEventListener('timeupdate', () => { if (v.paused) sync(); });
+      v.addEventListener('timeupdate', () => {
+        if (v.paused) { sync(); return; }
+        // While playing: only the time bar and readout (cheap); the HUD follows the frame loop.
+        const t = v.currentTime || 0;
+        if (Math.abs(t - this.currentTime) > 0.3) { this.currentTime = t; try { this.updateTime(); } catch (_) { /* ignore */ } }
+      });
       v.addEventListener('loadedmetadata', () => {
         this.duration = Number.isFinite(v.duration) ? v.duration : 0;
         this.videoSize = v.videoWidth && v.videoHeight ? { w: v.videoWidth, h: v.videoHeight } : null;
@@ -623,7 +645,7 @@
         const ratio = this.studio.stageRatio();
         const w = ratio >= 1 ? 250 : Math.min(170, 300 * ratio), h = w / ratio;
         const c = document.getElementById('floatingCanvas');
-        const dpr = Math.min(3, window.devicePixelRatio || 1);
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
         c.style.width = `${Math.round(w)}px`; c.style.height = `${Math.round(h)}px`;
         if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
         this.studio.paintInto(c.getContext('2d'), c.width, c.height);

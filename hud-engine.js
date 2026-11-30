@@ -382,6 +382,15 @@
     if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(W, H);
     const c = document.createElement('canvas'); c.width = W; c.height = H; return c;
   }
+  /** A 2D context, or null when the browser refuses one (e.g. Safari's canvas memory limit). */
+  function contextOf(canvas) {
+    let ctx = null;
+    try { ctx = canvas.getContext('2d'); } catch (_) { ctx = null; }
+    if (!ctx && typeof self !== 'undefined' && typeof self.dispatchEvent === 'function' && typeof Event === 'function') {
+      try { self.dispatchEvent(new Event('ds-canvas-pressure')); } catch (_) { /* ignore */ }
+    }
+    return ctx;
+  }
   let measureCtx = null;
   function measurer() { if (!measureCtx) measureCtx = makeCanvas(8, 8).getContext('2d'); return measureCtx; }
   const hasLetterSpacing = () => { const c = measurer(); return 'letterSpacing' in c; };
@@ -418,7 +427,8 @@
   function renderField(w, h, k, margin, paint) {
     const pad = Math.ceil(margin * k) + 2;
     const canvas = makeCanvas(w * k + pad * 2, h * k + pad * 2);
-    const ctx = canvas.getContext('2d');
+    const ctx = contextOf(canvas);
+    if (!ctx) return { canvas: makeCanvas(1, 1), w, h, k, pad: 0 }; // skipped this frame, not an error
     ctx.setTransform(k, 0, 0, k, pad, pad);
     paint(ctx, k);
     return { canvas, w, h, k, pad };
@@ -428,7 +438,7 @@
    * then the shape itself with its glow. Shadows: [{color, blur, offsetY}] in local units.
    */
   function shadowed(ctx, k, shadows, glow, draw) {
-    const OFF = 100000;
+    const OFF = 4096;
     for (const s of shadows) {
       if (!s) continue;
       ctx.save();
@@ -445,6 +455,12 @@
     draw(ctx);
     ctx.restore();
   }
+  /**
+   * Shadow-only drawing moves the shape just past the canvas's right edge and casts its shadow
+   * back by the same distance. The distance is one canvas width (in local units) instead of a huge
+   * constant: Safari sizes its shadow work by that distance.
+   */
+  function offscreenShift(ctx, k) { return (ctx.canvas.width + 8) / k; }
   function dropShadowSpec(style, pt) {
     const d = dropShadow(style);
     return d ? { color: `rgba(0,0,0,${d.opacity})`, blur: d.radius * pt, offsetY: d.offsetY * pt } : null;
@@ -481,8 +497,9 @@
       // Shadow-only passes for the whole line (陰影, then the big numbers' dark shadow).
       for (const s of shadows) {
         if (!s) continue;
-        ctx.save(); ctx.translate(-100000, 0); ctx.shadowColor = s.color; ctx.shadowBlur = s.blur * 2 * kk;
-        ctx.shadowOffsetX = 100000 * kk; ctx.shadowOffsetY = s.offsetY * kk; drawAll(ctx); ctx.restore();
+        const off = offscreenShift(ctx, kk);
+        ctx.save(); ctx.translate(-off, 0); ctx.shadowColor = s.color; ctx.shadowBlur = s.blur * 2 * kk;
+        ctx.shadowOffsetX = off * kk; ctx.shadowOffsetY = s.offsetY * kk; drawAll(ctx); ctx.restore();
       }
       ctx.save();
       ctx.shadowColor = css(withAlpha(glowColor, glowOpacity(style, lk.glow)));
@@ -513,10 +530,13 @@
     const valueCY = labelFirst ? labelH + gap + valueH / 2 : valueH / 2;
     const pad = Math.max(value.pad, label.pad);
     const canvas = makeCanvas(w * k + pad * 2, h * k + pad * 2);
-    const ctx = canvas.getContext('2d');
+    const ctx = contextOf(canvas);
+    if (!ctx) { releaseCanvas(value.canvas); releaseCanvas(label.canvas); return { canvas: makeCanvas(1, 1), w, h, k, pad: 0 }; }
     const put = (f, cy) => ctx.drawImage(f.canvas, pad + (w / 2) * k - f.w * k / 2 - f.pad, pad + cy * k - f.h * k / 2 - f.pad);
     put(label, labelCY);
     put(value, valueCY);
+    releaseCanvas(value.canvas);
+    releaseCanvas(label.canvas);
     return { canvas, w, h, k, pad };
   }
 
@@ -556,7 +576,7 @@
         c.font = tf; c.fillStyle = css(typeColor); fillTracked(c, type, x + m.typePadding, h / 2, m.typeTracking);
       };
       const ds = dropShadowSpec(style, pt);
-      if (ds) { ctx.save(); ctx.translate(-100000, 0); ctx.shadowColor = ds.color; ctx.shadowBlur = ds.blur * 2 * kk; ctx.shadowOffsetX = 100000 * kk; ctx.shadowOffsetY = ds.offsetY * kk; drawRow(ctx); ctx.restore(); }
+      if (ds) { const off = offscreenShift(ctx, kk); ctx.save(); ctx.translate(-off, 0); ctx.shadowColor = ds.color; ctx.shadowBlur = ds.blur * 2 * kk; ctx.shadowOffsetX = off * kk; ctx.shadowOffsetY = ds.offsetY * kk; drawRow(ctx); ctx.restore(); }
       ctx.save();
       ctx.shadowColor = css(withAlpha(styleGlow(style, COLORS.cyan), glowOpacity(style, m.glow)));
       ctx.shadowBlur = m.glowRadius * pt * 2 * kk;
@@ -573,7 +593,7 @@
     const pt = pointOf(unit);
     return renderField(w, h, k, 20 * pt * 2, (ctx, kk) => {
       const ds = dropShadowSpec(style, pt);
-      if (ds) { ctx.save(); ctx.translate(-100000, 0); ctx.shadowColor = ds.color; ctx.shadowBlur = ds.blur * 2 * kk; ctx.shadowOffsetX = 100000 * kk; ctx.shadowOffsetY = ds.offsetY * kk; paintStatic(ctx); ctx.restore(); }
+      if (ds) { const off = offscreenShift(ctx, kk); ctx.save(); ctx.translate(-off, 0); ctx.shadowColor = ds.color; ctx.shadowBlur = ds.blur * 2 * kk; ctx.shadowOffsetX = off * kk; ctx.shadowOffsetY = ds.offsetY * kk; paintStatic(ctx); ctx.restore(); }
       ctx.save();
       if (glow) { ctx.shadowColor = glow.color; ctx.shadowBlur = glow.blur * 2 * kk; }
       paintStatic(ctx);
@@ -582,17 +602,37 @@
   }
 
   /** Field cache (each field is redrawn only when its content changes). */
+  /** The canvas held by a cache entry (a field, or an object with `.field`). */
+  const canvasOf = (v) => (v && (v.canvas || (v.field && v.field.canvas))) || null;
+  /** Frees a canvas's pixels now (Safari otherwise keeps them until garbage collection). */
+  function releaseCanvas(c) { if (c && c.width > 1) { c.width = 1; c.height = 1; } }
+  /**
+   * Field cache, least recently used first out. Bounded by entries and by pixels, and evicted
+   * canvases are freed at once: iPhone Safari has a hard limit on total canvas memory, and a
+   * playing video creates a new field for every changing value (V11.0 fix: the preview stalled
+   * and the playback loop stopped when the limit was reached).
+   */
   class FieldCache {
-    constructor(limit = 400) { this.map = new Map(); this.limit = limit; }
+    constructor(limit = 400, pixelBudget = 16e6) { this.map = new Map(); this.limit = limit; this.budget = pixelBudget; this.pixels = 0; }
     get(key, make) {
       let v = this.map.get(key);
-      if (v) return v;
+      if (v) { this.map.delete(key); this.map.set(key, v); return v; }
       v = make();
-      if (this.map.size >= this.limit) this.map.delete(this.map.keys().next().value);
+      const c = canvasOf(v);
+      const px = c ? c.width * c.height : 0;
+      while (this.map.size && (this.map.size >= this.limit || this.pixels + px > this.budget)) {
+        const [oldKey, old] = this.map.entries().next().value;
+        this.map.delete(oldKey);
+        const oc = canvasOf(old);
+        this.pixels -= oc ? (old.__px || 0) : 0;
+        releaseCanvas(oc);
+      }
+      if (v && typeof v === 'object') v.__px = px;
+      this.pixels += px;
       this.map.set(key, v);
       return v;
     }
-    clear() { this.map.clear(); }
+    clear() { for (const v of this.map.values()) releaseCanvas(canvasOf(v)); this.map.clear(); this.pixels = 0; }
   }
 
   /**
@@ -682,6 +722,6 @@
     ASPECTS, aspectRatio, ExportSizing, ExportFrameRate, snap, snapFixed, SNAP_POINTS, isCentered, normalizeRotation,
     clock, durationText, progressLabel, ExportNaming, readJSON, writeJSON, removeKey, makeSettingsModel,
     makeCanvas, textWidth, fontMetrics, fillTracked, renderField, renderText, renderLabeledText, renderIdentity, renderGraphic, dropShadowSpec,
-    FieldCache, placeField, line, dot, label, drawEditorMarks, hitTest, hasLetterSpacing,
+    FieldCache, releaseCanvas, placeField, line, dot, label, drawEditorMarks, hitTest, hasLetterSpacing,
   };
 });

@@ -30,7 +30,9 @@
   let analysisMessage = null;
   let errorMessage = null;
   let timelineKey = 1;
-  const fieldCache = new H.FieldCache(300);
+  // Preview fields: at most 160 entries / 10 MP (about 40 MB of canvas memory).
+  const fieldCache = new H.FieldCache(160, 10e6);
+  window.addEventListener('ds-canvas-pressure', () => fieldCache.clear());
   const timelineResult = () => P.PoolTimeline.tryCreate(session, motion);
   let cached = null;
   function timeline() { if (!cached) cached = timelineResult(); return cached; }
@@ -277,7 +279,8 @@
     errorMessage = null; renderError();
     const t = r.timeline;
     const snapshot = JSON.parse(JSON.stringify(studio.settings));
-    const exportCache = new H.FieldCache(600);
+    // Export fields are drawn at the output size (up to 4K): keep them within 40 MP and free them after the export.
+    const exportCache = new H.FieldCache(200, 40e6);
     const flag = flagImage(snapshot.country);
     const dur = studio.duration || t.finishTime;
     // Text values change at the profile's 0.1 s steps (plus each mark); the clock every 0.5 s.
@@ -286,6 +289,7 @@
     const clockTimes = window.DepthCore.sampleTimes(0, Math.max(0.001, dur), 0.5);
     return {
       validate: () => null,
+      dispose: () => exportCache.clear(),
       buildCache: () => ({}),
       draw: (ctx, W, Hh, time) => {
         const text = t.reading(window.DepthCore.quantize(time, swim));

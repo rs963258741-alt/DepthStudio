@@ -40,7 +40,9 @@
   let pickingWatchPoint = false;
   let frameDuration = null;
   let thumbnails = [];
-  const fieldCache = new H.FieldCache(300);
+  // Preview fields: at most 160 entries / 10 MP (about 40 MB of canvas memory).
+  const fieldCache = new H.FieldCache(160, 10e6);
+  window.addEventListener('ds-canvas-pressure', () => fieldCache.clear());
 
   const maximumDepth = () => (Number.isFinite(record.maximumDepthMeters) ? record.maximumDepthMeters : Math.max(...samples.map((s) => s.d), 10));
   const deviceName = () => record.computerModel || 'DEPTH STUDIO';
@@ -317,7 +319,9 @@
     if (!dur) return;
     const r = timelineCanvas.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
-    timelineCanvas.width = Math.round(r.width * dpr); timelineCanvas.height = Math.round(r.height * dpr);
+    const tw = Math.round(r.width * dpr), th = Math.round(r.height * dpr);
+    // Resize only when the size changes (this runs on every video frame in 手動同步).
+    if (timelineCanvas.width !== tw || timelineCanvas.height !== th) { timelineCanvas.width = tw; timelineCanvas.height = th; }
     const ctx = timelineCanvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const w = r.width, vh = r.height * 0.4, top2 = r.height * 0.46, wh = r.height - top2;
@@ -566,13 +570,15 @@
     if (samples.length < 2) { errorMessage = '手錶數據不足或時間戳重複，無法建立 HUD。'; renderStatus(); return null; }
     const snapshot = JSON.parse(JSON.stringify(studio.settings));
     const delay = sync.delay;
-    const exportCache = new H.FieldCache(600);
+    // Export fields are drawn at the output size (up to 4K): keep them within 40 MP and free them after the export.
+    const exportCache = new H.FieldCache(200, 40e6);
     const maxD = maximumDepth();
     const flag = flagImage(snapshot.country);
     errorMessage = null;
     renderStatus();
     return {
       validate: () => null,
+      dispose: () => exportCache.clear(),
       buildCache: () => ({}),
       draw: (ctx, W, Hh, time) => {
         const duration = studio.duration || Infinity;
