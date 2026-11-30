@@ -191,9 +191,10 @@ async function verifyProduct(page, ui, file, source, expect, label) {
   const issues = [];
   if (spec.width !== expect.width || spec.height !== expect.height) issues.push(`解析度 ${spec.width}×${spec.height}，預期 ${expect.width}×${expect.height}`);
   if (Math.abs(spec.fps - expect.fps) / expect.fps > 0.01) issues.push(`影格率 ${spec.fps.toFixed(2)}，預期 ${expect.fps.toFixed(2)}`);
-  if (Math.abs(spec.duration - expect.duration) > 0.25) issues.push(`片長 ${spec.duration.toFixed(2)}，預期 ${expect.duration.toFixed(2)}`);
+  // Expected length = the source's video length (phone recordings often have slightly longer audio).
+  if (Math.abs(spec.videoDuration - expect.duration) > 0.1) issues.push(`影像長度 ${spec.videoDuration.toFixed(2)}，預期 ${expect.duration.toFixed(2)}`);
   if (!spec.audio) issues.push('沒有音訊');
-  else if (Math.abs(spec.audioDuration - spec.videoDuration) > 0.25) issues.push(`音訊 ${spec.audioDuration.toFixed(2)} s 與影像 ${spec.videoDuration.toFixed(2)} s 相差過大`);
+  else if (Math.abs(spec.audioDuration - spec.videoDuration) > 0.25 + 0.12) issues.push(`音訊 ${spec.audioDuration.toFixed(2)} s 與影像 ${spec.videoDuration.toFixed(2)} s 相差過大`);
   let decodeErrors = '';
   try { decodeErrors = sh('ffmpeg', ['-v', 'error', '-i', file, '-f', 'null', '-'], { stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { decodeErrors = String(e.stderr || e); }
   if (decodeErrors.trim()) issues.push('解碼錯誤：' + decodeErrors.trim().slice(0, 120));
@@ -313,7 +314,7 @@ async function depthFlow(browser, layout, media, aspect) {
     const file = path.join(OUT, `depth_${layout}_${aspect}.mp4`);
     const name = await download(page, '#depthExportDownload', file);
     const exp = await expectedSize(page, aspect, src.width, src.height);
-    const v = await verifyProduct(page, D, file, media.main, { ...exp, fps: 60, duration: src.duration }, 'depth');
+    const v = await verifyProduct(page, D, file, media.main, { ...exp, fps: 60, duration: src.videoDuration }, 'depth');
     record('04 輸出', L, '成品驗證：解析度／影格率／片長／音訊／可解碼／無黑屏／HUD 片頭中段片尾', v.ok ? 'pass' : 'fail', `${name}：${v.detail}`, { output: specText(v.spec), material: specText(src) });
   }
   check('06 回歸', L, '沒有 JavaScript 錯誤', page.errors.length === 0, page.errors.slice(0, 2).join(' | '));
@@ -415,7 +416,7 @@ async function poolFlow(browser, layout, media, aspect) {
     const name = await download(page, '#poolExportDownload', file);
     const src = specOf(media.main);
     const exp = await expectedSize(page, aspect, src.width, src.height);
-    const v = await verifyProduct(page, P, file, media.main, { ...exp, fps: 60, duration: src.duration }, 'pool');
+    const v = await verifyProduct(page, P, file, media.main, { ...exp, fps: 60, duration: src.videoDuration }, 'pool');
     record('04 輸出', L, '泳池成品驗證：解析度／影格率／片長／音訊／可解碼／無黑屏／HUD', v.ok ? 'pass' : 'fail', `${name}：${v.detail}`, { output: specText(v.spec), material: specText(src) });
   }
   check('06 回歸', L, '沒有 JavaScript 錯誤（泳池）', page.errors.length === 0, page.errors.slice(0, 2).join(' | '));
@@ -522,7 +523,7 @@ async function materialFlow(browser, layout, file, expectFps, note) {
   const out = path.join(OUT, `material_${layout}_${path.basename(file)}`);
   await download(page, '#depthExportDownload', out);
   const exp = await expectedSize(page, 'original', src.width, src.height);
-  const v = await verifyProduct(page, 'window.DepthStudioDepthUI', out, file, { ...exp, fps: expectFps, duration: src.duration }, 'depth');
+  const v = await verifyProduct(page, 'window.DepthStudioDepthUI', out, file, { ...exp, fps: expectFps, duration: src.videoDuration }, 'depth');
   const reductionOk = expectFps < src.fps - 0.5 ? confirmed : !confirmed;
   record('04 輸出', L, `輸出 ${path.basename(file)}${note ? `（${note}）` : ''}`, v.ok && reductionOk ? 'pass' : 'fail',
     `${r.seconds} 秒；${v.detail}${confirmed ? '；輸出前已顯示降幀提醒' : ''}`, { output: specText(v.spec), material: specText(src) });
