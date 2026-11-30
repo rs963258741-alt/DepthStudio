@@ -201,3 +201,22 @@ test('HUD fields (app 1.7): 9 items, values and labels in one block', () => {
   assert.equal(P.HUD_SCHEMA.originalColor('lapValue'), 'white');
   assert.equal(P.HUD_SCHEMA.originalColor('profileTitle'), 'muted');
 });
+
+test('finish can be marked after raising the final distance past a turn (150 → 158 m)', () => {
+  const s = new PoolSession(50, 150);
+  s.setFinalDistance(158);
+  const ids = s.nodes.map((n) => n.id);
+  assert.equal(new Set(ids).size, ids.length, 'node ids must be unique');
+  s.setTime(30, nodeAt(s, 150).id);
+  s.setTime(44.9, nodeAt(s, 158).id);
+  assert.equal(nodeAt(s, 150).videoTime, 30);
+  assert.equal(nodeAt(s, 158).videoTime, 44.9);
+  assert.equal(nodeAt(s, 158).kind, 'finish');
+  // Back to 150 m and to a shorter last length: still unique, and the finish keeps its time.
+  for (const d of [150, 137.5, 200]) {
+    s.setFinalDistance(d);
+    const again = s.nodes.map((n) => n.id);
+    assert.equal(new Set(again).size, again.length, `ids unique at ${d} m`);
+  }
+  assert.equal(s.nodes.find((n) => n.kind === 'finish').videoTime, 44.9);
+});

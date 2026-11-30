@@ -113,7 +113,10 @@
       }
       // The finish keeps its time when only the final distance changes.
       const oldFinish = previous.find((n) => n.kind === 'finish');
-      rebuilt.push(makeNode(this.finalDistance, oldFinish ? oldFinish.videoTime : null, 'finish', oldFinish && oldFinish.id));
+      // When the old finish distance became a turn, that turn already took the old finish's id;
+      // the finish then needs its own id, or 「標記」 on the finish would write to the turn.
+      const finishId = oldFinish && !rebuilt.some((n) => n.id === oldFinish.id) ? oldFinish.id : undefined;
+      rebuilt.push(makeNode(this.finalDistance, oldFinish ? oldFinish.videoTime : null, 'finish', finishId));
       for (const checkpoint of previous) {
         if (checkpoint.kind !== 'checkpoint') continue;
         if (checkpoint.distance > 0 && checkpoint.distance < this.finalDistance &&
