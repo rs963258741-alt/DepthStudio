@@ -189,7 +189,7 @@ canvas,video,select,input{max-width:100%}
 </section>
 <main class="mode-main" id="depthMode" hidden><section class="left panel" id="depthLeft"></section><section class="right" id="depthRight"></section></main>
 <main class="mode-main" id="poolMode" hidden><section class="left panel" id="poolLeft"></section><section class="right" id="poolRight"></section></main>
-<dialog id="timeDialog"><form method="dialog"><b id="timeDialogTitle">輸入影片時間</b><p class="sub" id="timeDialogHint" style="margin:6px 0 0"></p><input id="timeDialogInput" type="text" inputmode="decimal" autocomplete="off"><div class="actions" style="justify-content:flex-end"><button value="cancel" class="secondary" type="submit">取消</button><button value="ok" type="submit" id="timeDialogOk">確定</button></div></form></dialog>
+<dialog id="timeDialog"><form method="dialog"><b id="timeDialogTitle">輸入影片時間</b><p class="sub" id="timeDialogHint" style="margin:6px 0 0"></p><input id="timeDialogInput" type="text" inputmode="decimal" autocomplete="off"><div class="actions" style="justify-content:flex-end"><button value="cancel" class="secondary" type="button" id="timeDialogCancel">取消</button><button value="ok" type="submit" id="timeDialogOk">確定</button></div></form></dialog>
 <div id="floatingPreview" hidden><canvas id="floatingCanvas" aria-label="預覽影像"></canvas><button type="button" id="floatingClose" aria-label="關閉預覽影像">✕</button></div>
 <script src="flags.js"></script>
 <script src="hud-engine.js"></script>
