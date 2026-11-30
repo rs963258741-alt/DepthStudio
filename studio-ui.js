@@ -616,11 +616,14 @@
       input.placeholder = placeholder || '例如 00:42.3';
       return new Promise((resolve) => {
         const form = dialog.querySelector('form');
-        const finish = (value) => { form.removeEventListener('submit', onSubmit); dialog.removeEventListener('cancel', onCancel); if (dialog.open) dialog.close(); resolve(value); };
+        // 取消 is a plain button, so pressing Enter in the field submits with 確定 (the only submit button).
+        const cancelBtn = document.getElementById('timeDialogCancel');
+        const finish = (value) => { form.removeEventListener('submit', onSubmit); dialog.removeEventListener('cancel', onCancel); if (cancelBtn) cancelBtn.removeEventListener('click', onCancel); if (dialog.open) dialog.close(); resolve(value); };
         const onSubmit = (e) => { e.preventDefault(); finish(e.submitter && e.submitter.value === 'cancel' ? null : input.value); };
         const onCancel = (e) => { e.preventDefault(); finish(null); };
         form.addEventListener('submit', onSubmit);
         dialog.addEventListener('cancel', onCancel);
+        if (cancelBtn) cancelBtn.addEventListener('click', onCancel);
         if (typeof dialog.showModal === 'function') dialog.showModal();
         else { finish(window.prompt(title + '\n' + hint, input.value)); return; }
         setTimeout(() => input.select(), 0);
