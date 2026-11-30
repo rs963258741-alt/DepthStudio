@@ -1,0 +1,149 @@
+/*
+ * Depth Studio Web — 深度潛水 HUD drawing (preview and export share it).
+ * Port of DiveHUDOverlay.swift / DiveVideoExporter.makeHUDLayer / DepthGauge.swift (app 1.5.1).
+ */
+(function () {
+  'use strict';
+  const H = window.DSHud;
+  const D = window.DepthCore;
+  const C = H.COLORS;
+  const styleKey = (s) => JSON.stringify(s);
+
+  /** Static part of the depth profile chart (grid, labels, curve) with its glow and 陰影. */
+  function depthChartField(samples, maximumDepth, w, h, unit, k, style) {
+    const g = new D.DepthProfileGeometry(samples, maximumDepth, w, h, unit);
+    const pt = g.point;
+    const curveColor = H.css(H.accent(style, C.chartCyan));
+    const gridColor = H.css(H.accent(style, C.gridLine));
+    const glow = { color: H.css(H.withAlpha(H.accent(style, C.cyan), H.glowOpacity(style, H.CHART.glow))), blur: H.CHART.glowRadius * pt };
+    const field = H.renderGraphic(w, h, k, unit, style, glow, (ctx) => {
+      const plot = g.plot;
+      const dash = [2 * pt, 3 * pt];
+      for (const depth of g.depthGrid) {
+        const y = g.y(depth);
+        H.line(ctx, [{ x: plot.minX, y }, { x: plot.maxX, y }], gridColor, 0.7 * pt, dash, 'butt');
+        H.label(ctx, `${Math.round(depth)}m`, w * 0.06, y, H.font(600, g.depthLabelFont, 'standard'), H.css(H.styleText(style, H.CHART.depthLabel)));
+      }
+      for (let part = 1; part <= 3; part++) {
+        const x = plot.minX + part / 3 * plot.width;
+        H.line(ctx, [{ x, y: plot.minY }, { x, y: plot.maxY }], gridColor, 0.7 * pt, dash, 'butt');
+        H.label(ctx, g.timeLabel(part), x, h * 0.91, H.font(600, g.timeLabelFont, 'monospaced'), H.css(H.styleText(style, H.CHART.timeLabel)));
+      }
+      H.line(ctx, g.curve, curveColor, 2 * pt);
+    });
+    return { field, g, curveColor, glow };
+  }
+
+  /** Static part of the 垂直深度指示計 (everything but the moving current-depth badge). */
+  function gaugeField(maximumDepth, unit, k, style) {
+    const g = new D.DepthGaugeGeometry(unit, maximumDepth);
+    const GC = D.GAUGE_COLORS;
+    const acc = (c) => H.css(H.accent(style, c));
+    const field = H.renderGraphic(g.size.width, g.size.height, k, unit, style, null, (ctx) => {
+      roundRect(ctx, g.panel.x, g.panel.y, g.panel.w, g.panel.h, g.panelCorner);
+      ctx.fillStyle = acc(GC.panelFill); ctx.fill();
+      ctx.lineWidth = g.panelBorderWidth; ctx.strokeStyle = acc(GC.panelBorder); ctx.stroke();
+      ctx.font = H.font(800, g.titleFontSize, 'standard'); ctx.fillStyle = H.css(H.styleText(style, GC.title));
+      ctx.textBaseline = 'middle';
+      H.fillTracked(ctx, 'METERS', g.titleX, g.titleCenterY, g.titleTracking);
+      const grad = ctx.createLinearGradient(0, g.bar.y, 0, g.bar.y + g.bar.h);
+      for (const [at, c] of GC.barStops) grad.addColorStop(at, acc(c));
+      roundRect(ctx, g.bar.x, g.bar.y, g.bar.w, g.bar.h, g.barCorner);
+      ctx.fillStyle = grad; ctx.fill();
+      ctx.lineWidth = g.barBorderWidth; ctx.strokeStyle = acc(GC.barBorder); ctx.stroke();
+      ctx.strokeStyle = acc(GC.tick); ctx.lineCap = 'butt';
+      ctx.lineWidth = g.majorTickWidth; ctx.beginPath();
+      for (const d of g.majorDepths) { const y = g.y(d); ctx.moveTo(g.tickStart, y); ctx.lineTo(g.majorTickEnd, y); }
+      ctx.stroke();
+      ctx.lineWidth = g.minorTickWidth; ctx.beginPath();
+      for (const d of g.minorDepths) { const y = g.y(d); ctx.moveTo(g.tickStart, y); ctx.lineTo(g.minorTickEnd, y); }
+      ctx.stroke();
+      const lf = H.font(700, g.labelFontSize, 'condensed');
+      const shift = capShift(lf);
+      ctx.font = lf; ctx.fillStyle = H.css(H.styleText(style, GC.label)); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      for (const d of g.majorDepths) ctx.fillText(String(Math.round(d)), g.labelX, g.y(d) + shift);
+      badge(ctx, g, g.maximumText, g.y(g.maximumDepth), GC.maximumFill, GC.maximumStroke, style);
+    });
+    return { field, g };
+  }
+  function capShift(fnt) { const m = H.fontMetrics(fnt); return m.cap / 2; }
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+    else { ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+  }
+  /** Badge with a point on the right, its tip just over the bar's left edge. */
+  function badge(ctx, g, text, centerY, fill, stroke, style) {
+    const h = g.badgeHeight, body = g.badgeBodyWidth, r = Math.min(g.badgeCorner, h / 2);
+    const x0 = g.badgeTipX - g.badgeWidth, y0 = centerY - h / 2;
+    ctx.save();
+    ctx.translate(x0, y0);
+    ctx.beginPath();
+    ctx.moveTo(r, 0); ctx.lineTo(body, 0); ctx.lineTo(body + g.badgeTipLength, h / 2); ctx.lineTo(body, h); ctx.lineTo(r, h);
+    ctx.arcTo(0, h, 0, h - r, r); ctx.lineTo(0, r); ctx.arcTo(0, 0, r, 0, r); ctx.closePath();
+    ctx.fillStyle = H.css(H.accent(style, fill)); ctx.fill();
+    ctx.lineWidth = g.badgeStrokeWidth; ctx.strokeStyle = H.css(H.accent(style, stroke)); ctx.stroke();
+    const f = H.font(700, g.badgeFontSize, 'condensed');
+    ctx.font = f; ctx.fillStyle = H.css(H.accent(style, D.GAUGE_COLORS.badgeText)); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText(text, body / 2 + g.d(1), h / 2 + capShift(f));
+    ctx.restore();
+  }
+
+  /**
+   * Field renderer for one frame. `data`: { samples (sorted), maximumDepth, deviceName,
+   * reading (or null), cache, flag }.
+   */
+  function makeRenderer(settings, data) {
+    const cache = data.cache;
+    const gaugeMax = Math.max(data.maximumDepth, ...data.samples.map((s) => s.d), 0);
+    return (id, unit, k, style, W, Hh) => {
+      const sk = styleKey(style);
+      const reading = data.reading;
+      if (D.LIVE_IDS.has(id) && !reading) return null;
+      if (id === 'identityGroup') {
+        const field = cache.get(`id|${settings.displayName}|${settings.divingType}|${settings.country}|${settings.identityScale}|${unit}|${k}|${sk}|${!!data.flag}`,
+          () => H.renderIdentity(settings.displayName, settings.divingType, data.flag, settings.identityScale, style, unit, k));
+        return { field };
+      }
+      if (id === 'profileBlock') {
+        if (data.samples.length < 2) return null;
+        const w = W * 0.91, h = Hh * 0.18;
+        const chart = cache.get(`chart|${data.samplesKey}|${data.maximumDepth}|${w}|${h}|${unit}|${k}|${sk}`,
+          () => depthChartField(data.samples, data.maximumDepth, w, h, unit, k, style));
+        const g = chart.g;
+        const at = reading ? (reading.markerSeconds ?? reading.elapsedSeconds) : null;
+        const live = reading && at >= g.first && at <= g.last ? (ctx) => {
+          const pt = g.point;
+          const x = g.x(at), y = g.y(reading.markerDepth ?? reading.depthMeters);
+          ctx.save();
+          ctx.shadowColor = chart.glow.color; ctx.shadowBlur = chart.glow.blur * 2 * k;
+          const curve = H.accent(style, C.chartCyan);
+          H.line(ctx, [{ x, y: g.plot.minY }, { x, y: g.plot.maxY }], H.css(H.withAlpha(curve, 0.75)), 1 * pt, [3 * pt, 3 * pt], 'butt');
+          H.dot(ctx, x, y, 4 * pt, '#ffffff', chart.curveColor, 1.5 * pt);
+          ctx.restore();
+        } : null;
+        return { field: chart.field, live };
+      }
+      if (id === 'depthGauge') {
+        const gauge = cache.get(`gauge|${gaugeMax}|${unit}|${k}|${sk}`, () => gaugeField(gaugeMax, unit, k, style));
+        const live = reading ? (ctx) => {
+          const ds = H.dropShadowSpec(style, H.pointOf(unit));
+          ctx.save();
+          if (ds) { ctx.shadowColor = ds.color; ctx.shadowBlur = ds.blur * 2 * k; ctx.shadowOffsetY = ds.offsetY * k; }
+          badge(ctx, gauge.g, gauge.g.badgeText(reading.depthMeters), gauge.g.y(reading.markerDepth ?? reading.depthMeters), D.GAUGE_COLORS.currentFill, D.GAUGE_COLORS.currentStroke, style);
+          ctx.restore();
+        } : null;
+        return { field: gauge.field, live };
+      }
+      const spec = D.textSpec(id);
+      if (!spec) return null;
+      const text = spec.live && reading ? spec.live(reading) : spec.text;
+      const field = cache.get(`t|${id}|${text}|${unit}|${k}|${sk}`, () => (spec.label
+        ? H.renderLabeledText(text, H.LOOKS[spec.look], spec.label, spec.labelFirst !== false, style, unit, k, spec.unit)
+        : H.renderText(text, H.LOOKS[spec.look], style, unit, k, spec.unit)));
+      return { field };
+    };
+  }
+
+  window.DepthHud = { makeRenderer };
+})();

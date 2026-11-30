@@ -121,13 +121,19 @@ export function normalizeGarminFitMessages(messages, profileVersion = null) {
   }
 
   const summaries = asArray(messages.diveSummaryMesgs);
-  const summary = summaries.length ? summaries[0] : null;
   const computedMax = samples.reduce((maximum, point) => Math.max(maximum, point.d), 0);
   const computedAverage = trapezoidalAverageDepth(samples);
-  const declaredMax = finiteNumber(summary?.maxDepth);
-  const declaredAverage = finiteNumber(summary?.avgDepth);
-  const maxDepth = declaredMax !== null && declaredMax > 0 && declaredMax <= 2000 ? declaredMax : computedMax;
-  const avgDepth = declaredAverage !== null && declaredAverage >= 0 && declaredAverage <= 2000 ? declaredAverage : computedAverage;
+  // A Garmin session file has one dive summary per dive (plus one for the session); the first
+  // is only the first dive. Use the deepest summary, and only when it agrees with the samples
+  // (within 1 m), like the app 1.7. Its average is used only for a single-dive file.
+  const valid = summaries
+    .map((item) => ({ max: finiteNumber(item?.maxDepth), avg: finiteNumber(item?.avgDepth) }))
+    .filter((item) => item.max !== null && item.max > 0 && item.max <= 2000);
+  const deepest = valid.reduce((best, item) => (!best || item.max > best.max ? item : best), null);
+  const summaryMatches = !!deepest && Math.abs(deepest.max - computedMax) <= 1.0;
+  const maxDepth = summaryMatches ? deepest.max : computedMax;
+  const avgDepth = summaryMatches && valid.length === 1 && deepest.avg !== null && deepest.avg >= 0 && deepest.avg <= 2000
+    ? deepest.avg : computedAverage;
   const duration = Math.max(0, samples[samples.length - 1].t - samples[0].t);
 
   const fileId = asArray(messages.fileIdMesgs)[0] || null;

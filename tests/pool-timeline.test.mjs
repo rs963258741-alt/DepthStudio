@@ -22,27 +22,6 @@ test('demo matches the design example (50 m pool, 150 m in 2:28)', () => {
   assert.deepEqual(t.segments.map((x) => PoolFormat.speed(x.speed)), ['1.04', '1.00', '1.00']);
 });
 
-test('readings before, during and after the swim', () => {
-  const t = new PoolTimeline(PoolSession.demo());
-  assert.deepEqual(t.reading(1), { videoTime: 1, phase: 'beforeStart', distance: 0, elapsedSeconds: 0, speed: 0, lap: 1, totalLaps: 3 });
-  const mid = t.reading(26);
-  assert.equal(mid.phase, 'swimming');
-  close(mid.distance, 25);
-  close(mid.elapsedSeconds, 24);
-  close(mid.speed, 50 / 48);
-  assert.equal(PoolFormat.lap(mid), '01 / 03');
-  assert.equal(t.reading(50).lap, 2);
-  assert.equal(t.reading(125).lap, 3);
-  close(t.reading(125).distance, 125);
-  const end = t.reading(150);
-  assert.equal(end.phase, 'finished');
-  assert.equal(end.distance, 150);
-  assert.equal(end.elapsedSeconds, 148);
-  assert.equal(end.speed, 0);
-  assert.equal(end.lap, 3);
-  assert.equal(t.reading(Number.NaN).phase, 'beforeStart');
-});
-
 test('final distance that is not a whole pool length keeps the finish time', () => {
   const s = PoolSession.demo();
   s.setFinalDistance(137.5);
@@ -69,32 +48,6 @@ test('changing the pool length regenerates turns and keeps matching times', () =
   s.setPoolLength(33);
   assert.equal(s.poolLength, 25);
   assert.equal(new PoolTimeline(s).totalLaps, 6);
-});
-
-test('checkpoints: add, reject duplicates / out of range, survive rebuild, remove', () => {
-  const s = PoolSession.demo();
-  assert.equal(s.addCheckpoint(75, 75), true);
-  assert.equal(s.addCheckpoint(75), false);
-  assert.equal(s.addCheckpoint(0), false);
-  assert.equal(s.addCheckpoint(150), false);
-  assert.equal(s.addCheckpoint(-3), false);
-  assert.equal(s.addCheckpoint(50.02), false);
-  const t = new PoolTimeline(s);
-  assert.equal(t.segments.length, 4);
-  close(t.reading(87.5).distance, 87.5);
-  s.setPoolLength(25); // 75 m becomes a turn distance -> the checkpoint is dropped, the turn has no time
-  assert.equal(nodeAt(s, 75).kind, 'turn');
-  const s2 = PoolSession.demo();
-  s2.addCheckpoint(30, 32);
-  s2.setFinalDistance(20);
-  assert.equal(s2.nodes.some((n) => n.kind === 'checkpoint'), false);
-  const s3 = PoolSession.demo();
-  s3.addCheckpoint(60);
-  const cp = nodeAt(s3, 60);
-  s3.removeNode(nodeAt(s3, 50).id); // turns cannot be removed
-  assert.ok(nodeAt(s3, 50));
-  s3.removeNode(cp.id);
-  assert.equal(nodeAt(s3, 60), undefined);
 });
 
 test('setTime rounds to 0.01 s and clamps at 0', () => {
@@ -144,62 +97,107 @@ test('formatting matches Swift String(format:)', () => {
   assert.equal(PoolFormat.speed(1.0135135), '1.01');
 });
 
-test('parseTime accepts the same inputs as the app', () => {
+test('readings before, during and after the swim (marks stay exact)', () => {
+  const t = new PoolTimeline(PoolSession.demo());
+  assert.deepEqual(t.reading(1), { videoTime: 1, phase: 'beforeStart', distance: 0, elapsedSeconds: 0, speed: 0, lap: 1, totalLaps: 3 });
+  close(t.reading(50).distance, 50, 1e-6);
+  close(t.reading(100).distance, 100, 1e-6);
+  const mid = t.reading(26);
+  assert.equal(mid.phase, 'swimming');
+  assert.ok(Math.abs(mid.distance - 25) < 1.5, String(mid.distance));
+  close(mid.elapsedSeconds, 24);
+  assert.equal(PoolFormat.lap(mid), '01 / 03');
+  assert.equal(t.reading(50).lap, 2);
+  assert.equal(t.reading(125).lap, 3);
+  const end = t.reading(150);
+  assert.equal(end.phase, 'finished');
+  assert.equal(end.distance, 150);
+  assert.equal(end.elapsedSeconds, 148);
+  assert.equal(end.speed, 0);
+  assert.equal(t.reading(Number.NaN).phase, 'beforeStart');
+});
+
+test('speed profile: 0.1 s steps, simulated variation, each segment keeps its marked distance', () => {
+  const t = new PoolTimeline(PoolSession.demo());
+  assert.equal(t.steps.length, 480 + 500 + 500);
+  t.segments.forEach((seg) => {
+    const steps = t.steps.filter((s) => s.startTime >= seg.startTime - 1e-9 && s.startTime < seg.endTime - 1e-9);
+    const distance = steps.reduce((sum, s) => sum + s.speed * (s.endTime - s.startTime), 0);
+    close(distance, seg.distance, 1e-6);
+    for (const s of steps) assert.ok(Math.abs(s.speed - seg.speed) <= 0.23, `${s.speed} vs ${seg.speed}`);
+  });
+  assert.deepEqual(t.segmentSources, ['simulated', 'simulated', 'simulated']);
+  assert.equal(t.aiSegmentCount, 0);
+  assert.equal(PoolFormat.speed(t.maximumSpeed), '1.17');
+});
+
+test('AI motion signal shapes the speed; a flat signal still varies a little', () => {
+  const s = PoolSession.demo();
+  const times = [], values = [];
+  for (let x = 2; x <= 150; x += 0.2) { times.push(x); values.push(1 + 0.5 * Math.sin(x)); }
+  const t = new PoolTimeline(s, new P.PoolMotionSignal(times, values, 0.8));
+  assert.equal(t.aiSegmentCount, 3);
+  close(t.reading(100).distance, 100, 1e-6);
+  const flat = new PoolTimeline(s, new P.PoolMotionSignal(times, times.map(() => 1), 0.8));
+  assert.equal(flat.aiSegmentCount, 3);
+  assert.ok(flat.maximumSpeed > 1.05);
+  const partial = new PoolTimeline(s, new P.PoolMotionSignal([10, 20], [1, 2], 0.5));
+  assert.equal(partial.aiSegmentCount, 0);
+});
+
+test('checkpoints: add, reject duplicates / out of range, survive rebuild, remove', () => {
+  const s = PoolSession.demo();
+  assert.equal(s.addCheckpoint(75, 75), true);
+  assert.equal(s.addCheckpoint(75), false);
+  assert.equal(s.addCheckpoint(0), false);
+  assert.equal(s.addCheckpoint(150), false);
+  assert.equal(s.addCheckpoint(-3), false);
+  assert.equal(s.addCheckpoint(50.02), false);
+  const t = new PoolTimeline(s);
+  assert.equal(t.segments.length, 4);
+  close(t.reading(75).distance, 75, 1e-6);
+  s.setPoolLength(25);
+  assert.equal(nodeAt(s, 75).kind, 'turn');
+  const s3 = PoolSession.demo();
+  s3.addCheckpoint(60);
+  const cp = nodeAt(s3, 60);
+  s3.removeNode(nodeAt(s3, 50).id);
+  assert.ok(nodeAt(s3, 50));
+  s3.removeNode(cp.id);
+  assert.equal(nodeAt(s3, 60), undefined);
+});
+
+test('parseTime accepts the same inputs as the app (1.5.1)', () => {
   assert.equal(PoolFormat.parseTime('150'), 150);
   assert.equal(PoolFormat.parseTime('2:30'), 150);
   assert.equal(PoolFormat.parseTime('02:30.5'), 150.5);
   assert.equal(PoolFormat.parseTime('1:02:30'), 3750);
   assert.equal(PoolFormat.parseTime(' 01：40.5 '), 100.5);
   assert.equal(PoolFormat.parseTime('.5'), 0.5);
-  for (const bad of ['', 'abc', '1:', ':30', '1:2:3:4', '-5', '1:-2', 'nan', 'inf']) {
-    assert.equal(PoolFormat.parseTime(bad), null, bad);
-  }
+  assert.equal(PoolFormat.parseTime('1:'), 60);
+  assert.equal(PoolFormat.parseTime('２分３０秒'), 150);
+  assert.equal(PoolFormat.parseTime('12，5'), 12.5);
+  assert.equal(PoolFormat.parseTime('00:12:30', 40), 12.3);
+  assert.equal(PoolFormat.parseTime('00:12:30'), 750);
+  for (const bad of ['', 'abc', ':30', '1:2:3:4', '-5', '1:-2', 'nan', 'inf']) assert.equal(PoolFormat.parseTime(bad), null, bad);
 });
 
-test('chart geometry: axis limits and step speed line', () => {
+test('chart geometry: axis limits follow the speed profile', () => {
   const t = new PoolTimeline(PoolSession.demo());
   const g = new PoolProfileGeometry(t, 1000, 200);
   assert.equal(g.distanceLimit, 150);
-  assert.equal(g.speedLimit, 1.5);
+  assert.equal(g.speedLimit, Math.max(0.5, Math.ceil(t.maximumSpeed * 1.2 * 2) / 2));
   close(g.xForTime(2), 120);
-  close(g.xForTime(150), 880);
   close(g.xForTime(999), 880);
   close(g.yForDistance(150), 16);
-  close(g.yForDistance(0), 148);
-  assert.equal(g.speedPoints.length, 6);
-  const s = PoolSession.demo();
-  s.setFinalDistance(137.5);
-  assert.equal(new PoolProfileGeometry(new PoolTimeline(s), 100, 100).distanceLimit, 150);
+  assert.ok(g.speedPoints.length <= 401 && g.distancePoints.length <= 402);
 });
 
-test('HUD settings: 16 items, defaults, merge and clamping', () => {
-  assert.equal(P.HUD_ITEMS.length, 16);
-  const d = P.defaultHudSettings();
-  assert.deepEqual(d.positions.distanceValue, { x: 21, y: 18 });
-  assert.equal(d.visibility.footerBrand, true);
-  assert.equal(d.visibility.averageSpeed, false);
-  assert.equal(d.discipline, 'DYNB');
-  const merged = P.mergeHudDefaults({ opacity: 5, fontScale: 0.1, verticalOffset: 99, identityScale: 9,
-    discipline: 'CWT', country: 'mars', displayName: 'x'.repeat(40), positions: { hudBrand: { x: 3, y: 4 } } });
-  assert.equal(merged.opacity, 1);
-  assert.equal(merged.fontScale, 0.7);
-  assert.equal(merged.verticalOffset, 25);
-  assert.equal(merged.identityScale, 1.8);
-  assert.equal(merged.discipline, 'DYNB');
-  assert.equal(merged.country, 'chinesetaipei');
-  assert.equal(merged.displayName.length, 30);
-  assert.deepEqual(merged.positions.hudBrand, { x: 3, y: 4 });
-  assert.deepEqual(merged.positions.lapValue, { x: 85, y: 21 });
-});
-
-test('rotation snapping and drag snapping', () => {
-  assert.equal(P.normalizeRotation(-90), 270);
-  assert.equal(P.normalizeRotation(95), 90);
-  assert.equal(P.normalizeRotation(355), 0);
-  assert.equal(P.normalizeRotation(95, false), 95);
-  assert.equal(P.normalizeRotation(450), 90);
-  const settings = P.defaultHudSettings();
-  // lapValue sits at (85, 21); dragging elapsedValue near it snaps the centre.
-  assert.deepEqual(P.snapDragPosition(settings, 'elapsedValue', 84, 20.5), { x: 85, y: 21 });
-  assert.deepEqual(P.snapDragPosition(settings, 'elapsedValue', -10, 150), { x: 1, y: 99 });
+test('HUD fields (app 1.7): 9 items, values and labels in one block', () => {
+  assert.deepEqual(P.HUD_ITEMS.map((i) => i.id), ['hudClock', 'identityGroup', 'distanceValue', 'elapsedValue', 'lapValue', 'speedValue', 'profileTitle', 'profileBlock', 'averageSpeed']);
+  assert.deepEqual(P.DEFAULT_POSITIONS.speedValue, { x: 82, y: 68.5 });
+  assert.equal(P.DEFAULT_VISIBILITY.averageSpeed, false);
+  assert.equal(P.HUD_SCHEMA.extraDefaults.discipline, 'DYNB');
+  assert.equal(P.HUD_SCHEMA.originalColor('lapValue'), 'white');
+  assert.equal(P.HUD_SCHEMA.originalColor('profileTitle'), 'muted');
 });

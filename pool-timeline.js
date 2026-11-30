@@ -1,7 +1,7 @@
 /*
  * Depth Studio — 泳池平潛 (pool dynamic apnea) timeline, V1 basic mode.
  *
- * This is a line-by-line port of the iOS app's PoolTimeline.swift and the data part of
+ * This is a line-by-line port of the iOS app's PoolTimeline.swift (app 1.5.1) and the data part of
  * PoolHUDSettings.swift (repository rs963258741-alt/DepthStudio-iOS). The web page and the
  * iPhone app must give the same distance, elapsed time, lap and speed for the same marks, so
  * any change here has to be made in the Swift file as well (and the shared test vectors in
@@ -153,8 +153,86 @@
    * Distance and speed over time from the timed points. Between two known points the distance
    * changes linearly, so the speed in that segment is its average speed (分段平均速率).
    */
+  /** AI motion signal (PoolMotionSignal): relative swimmer motion at times. */
+  class PoolMotionSignal {
+    constructor(times, values, detectionRate) { this.times = times; this.values = values; this.detectionRate = detectionRate; }
+    value(time) {
+      const { times, values } = this;
+      if (times.length !== values.length || !times.length) return null;
+      const first = times[0], last = times[times.length - 1];
+      if (time < first - 0.25 || time > last + 0.25) return null;
+      if (time <= first) return values[0];
+      if (time >= last) return values[values.length - 1];
+      let low = 0, high = times.length - 1;
+      while (low + 1 < high) { const mid = (low + high) >> 1; if (times[mid] <= time) low = mid; else high = mid; }
+      const span = times[high] - times[low];
+      if (!(span > 0)) return values[low];
+      return values[low] + (values[high] - values[low]) * (time - times[low]) / span;
+    }
+  }
+
+  const STEP_DURATION = 0.1;
+  function standardDeviation(values) {
+    if (values.length < 2) return 0;
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    return Math.sqrt(values.reduce((a, v) => a + (v - mean) * (v - mean), 0) / values.length);
+  }
+  function aiWeights(times, motion) {
+    if (!motion || !times.length) return null;
+    const values = [];
+    for (const t of times) {
+      const v = motion.value(t);
+      if (v === null || !Number.isFinite(v) || v < 0) return null;
+      values.push(v);
+    }
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    if (!(mean > 1e-6)) return null;
+    return values.map((v) => Math.min(1.6, Math.max(0.5, v / mean)));
+  }
+  /** ±0.01–0.3 m/s natural variation around the segment average (same waves as the app). */
+  function simulatedWeights(times, average, index) {
+    const safeAverage = Math.max(average, 0.01);
+    const amplitude = Math.min(0.22, Math.max(0.05, average * 0.12), safeAverage * 0.5);
+    const phase1 = index * 1.7 + 0.4;
+    const phase2 = index * 0.9 + 1.3;
+    return times.map((t) => {
+      const wave = 0.6 * Math.sin(2 * Math.PI * t / 1.4 + phase1) + 0.4 * Math.sin(2 * Math.PI * t / 3.3 + phase2);
+      return Math.max(0.05, 1 + amplitude * wave / safeAverage);
+    });
+  }
+  /** 0.1 s speed steps for one segment; the segment's distance stays equal to the marks. */
+  function segmentProfile(segment, index, motion) {
+    const count = Math.max(1, Math.ceil(segment.duration / STEP_DURATION - 1e-9));
+    const dt = segment.duration / count;
+    const mids = [];
+    for (let k = 0; k < count; k++) mids.push(segment.startTime + (k + 0.5) * dt);
+    const average = segment.speed;
+    let source = 'simulated';
+    let weights;
+    const ai = aiWeights(mids, motion);
+    if (ai) {
+      source = 'ai';
+      if (standardDeviation(ai) < 0.03) {
+        const wiggle = simulatedWeights(mids, average, index);
+        weights = ai.map((v, i) => v * wiggle[i]);
+      } else weights = ai;
+    } else weights = simulatedWeights(mids, average, index);
+    let mean = weights.reduce((a, b) => a + b, 0) / weights.length;
+    if (!(mean > 0) || !Number.isFinite(mean)) { weights = new Array(count).fill(1); mean = 1; }
+    const steps = [];
+    let distance = segment.startDistance;
+    for (let k = 0; k < count; k++) {
+      const speed = average * weights[k] / mean;
+      const start = segment.startTime + k * dt;
+      const end = k === count - 1 ? segment.endTime : start + dt;
+      steps.push({ startTime: start, endTime: end, startDistance: distance, speed });
+      distance += speed * dt;
+    }
+    return { steps, source };
+  }
+
   class PoolTimeline {
-    constructor(session) {
+    constructor(session, motion = null) {
       const timed = session.nodes.filter((n) => n.videoTime !== null).sort((a, b) => a.distance - b.distance);
       const first = timed[0];
       if (!first || first.kind !== 'start' || first.videoTime === null) throw new PoolTimelineError('missingStart');
@@ -170,10 +248,17 @@
       this.finalDistance = session.finalDistance;
       this.segments = [];
       for (let i = 0; i + 1 < points.length; i++) this.segments.push(makeSegment(points[i], points[i + 1]));
+      this.steps = [];
+      this.segmentSources = [];
+      this.segments.forEach((segment, index) => {
+        const profile = segmentProfile(segment, index, motion);
+        this.steps.push(...profile.steps);
+        this.segmentSources.push(profile.source);
+      });
     }
 
-    static tryCreate(session) {
-      try { return { timeline: new PoolTimeline(session), error: null }; }
+    static tryCreate(session, motion = null) {
+      try { return { timeline: new PoolTimeline(session, motion), error: null }; }
       catch (error) { return { timeline: null, error }; }
     }
 
@@ -182,7 +267,14 @@
     get totalTime() { return this.finishTime - this.startTime; }
     get averageSpeed() { return this.totalTime > 0 ? this.finalDistance / this.totalTime : 0; }
     get totalLaps() { return Math.max(1, Math.ceil(this.finalDistance / this.poolLength - 1e-9)); }
-    get maximumSegmentSpeed() { return this.segments.length ? Math.max(...this.segments.map((s) => s.speed)) : 0; }
+    get maximumSpeed() { let m = 0; for (const s of this.steps) if (s.speed > m) m = s.speed; return m; }
+    get aiSegmentCount() { return this.segmentSources.filter((s) => s === 'ai').length; }
+    get distanceSeries() {
+      const series = this.steps.map((s) => ({ time: s.startTime, distance: s.startDistance }));
+      series.push({ time: this.finishTime, distance: this.finalDistance });
+      return series;
+    }
+    get speedSeries() { return this.steps.map((s) => ({ time: (s.startTime + s.endTime) / 2, speed: s.speed })); }
 
     reading(time) {
       const t = typeof time === 'number' && Number.isFinite(time) ? time : 0;
@@ -194,9 +286,8 @@
         return { videoTime: t, phase: 'finished', distance: this.finalDistance, elapsedSeconds: this.totalTime,
           speed: 0, lap: totalLaps, totalLaps };
       }
-      const current = this._segmentAt(t);
-      const fraction = (t - current.startTime) / current.duration;
-      const distance = current.startDistance + current.distance * fraction;
+      const current = this._stepAt(t);
+      const distance = current.startDistance + current.speed * (t - current.startTime);
       return { videoTime: t, phase: 'swimming', distance, elapsedSeconds: t - this.startTime,
         speed: current.speed, lap: this.lap(distance), totalLaps };
     }
@@ -208,15 +299,15 @@
       return Math.min(this.totalLaps, Math.max(1, Math.floor(distance / this.poolLength + 1e-9) + 1));
     }
 
-    /** The segment containing `time`, for startTime <= time < finishTime (binary search). */
-    _segmentAt(time) {
+    /** The 0.1 s step containing `time` (last step starting at or before it). */
+    _stepAt(time) {
       let low = 0;
-      let high = this.points.length - 1;
-      while (low + 1 < high) {
-        const mid = (low + high) >> 1;
-        if (this.points[mid].time <= time) low = mid; else high = mid;
+      let high = this.steps.length - 1;
+      while (low < high) {
+        const mid = (low + high + 1) >> 1;
+        if (this.steps[mid].startTime <= time) low = mid; else high = mid - 1;
       }
-      return makeSegment(this.points[low], this.points[low + 1]);
+      return this.steps[low];
     }
   }
 
@@ -251,39 +342,48 @@
     distance(metres) { return formatFixed(metres, 1); },
     speed(metresPerSecond) { return formatFixed(metresPerSecond, 2); },
     lap(reading) { return pad2(reading.lap) + ' / ' + pad2(reading.totalLaps); },
-    /** Parses "150", "2:30", "02:30.5" or "1:02:30" into seconds; null if invalid. */
-    parseTime(text) {
-      const parts = String(text).trim().replace(/：/g, ':').split(':');
+    durationTolerance: 0.05,
+    /**
+     * Parses "150", "2:30", "02:30.5", "1:02:30", full-width digits, 分／秒 and so on into
+     * seconds. A three-part time that would be beyond the video (h:m:s) is read as m:s:fraction.
+     */
+    parseTime(text, videoDuration = null) {
+      let n = String(text ?? '').normalize('NFKC').trim();
+      for (const colon of ['：', '︰', '∶', '分', '′', "'"]) n = n.split(colon).join(':');
+      for (const dec of ['，', ',', '。']) n = n.split(dec).join('.');
+      for (const suffix of ['秒', '″', '"', ' ']) n = n.split(suffix).join('');
+      if (n.endsWith(':')) n += '0';
+      const parts = n.split(':');
       if (parts.length < 1 || parts.length > 3) return null;
       let total = 0;
       for (const part of parts) {
-        if (!/^\+?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(part)) return null;
+        if (!part || !/^\+?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(part)) return null;
         const value = Number(part);
-        if (!(value >= 0)) return null;
+        if (!(value >= 0) || !Number.isFinite(value)) return null;
         total = total * 60 + value;
       }
-      return Number.isFinite(total) ? total : null;
+      if (!Number.isFinite(total)) return null;
+      if (parts.length === 3 && videoDuration > 0 && total > videoDuration + this.durationTolerance &&
+          /^\d+$/.test(parts[2]) && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
+        const alternative = Number(parts[0]) * 60 + Number(parts[1]) + Number('0.' + parts[2]);
+        if (alternative <= videoDuration + this.durationTolerance) return alternative;
+      }
+      return total;
     },
   };
 
   /* ---------------- HUD settings (PoolHUDSettings.swift) ---------------- */
 
+  /* 1.7: values and labels are one block; brand text, 蕉流自潛設計 and total distance were removed. */
   const HUD_ITEMS = [
-    { id: 'hudBrand', title: '品牌文字' },
     { id: 'hudClock', title: '影片時間' },
     { id: 'identityGroup', title: '姓名、國旗與項目' },
-    { id: 'distanceValue', title: '累積距離數值' },
-    { id: 'distanceUnit', title: '距離單位' },
-    { id: 'elapsedValue', title: '閉氣時間數值' },
-    { id: 'elapsedLabel', title: '閉氣時間標籤' },
-    { id: 'lapValue', title: '目前趟次數值' },
-    { id: 'lapLabel', title: '目前趟次標籤' },
-    { id: 'speedValue', title: '估算速率數值' },
-    { id: 'speedLabel', title: '估算速率標籤' },
+    { id: 'distanceValue', title: '累積距離數值與單位' },
+    { id: 'elapsedValue', title: '閉氣時間（數值與標籤）' },
+    { id: 'lapValue', title: '目前趟次（數值與標籤）' },
+    { id: 'speedValue', title: '估算速率（數值與標籤）' },
     { id: 'profileTitle', title: '距離／速率曲線標題' },
     { id: 'profileBlock', title: '距離／速率雙曲線圖' },
-    { id: 'footerBrand', title: '蕉流自潛設計' },
-    { id: 'totalDistance', title: '總距離' },
     { id: 'averageSpeed', title: '平均速率' },
   ];
   /** Fields whose text changes with the video time. */
@@ -291,103 +391,39 @@
   const DISCIPLINES = ['DYN', 'DYNB', 'DNF'];
   const COUNTRIES = ['roc', 'hongkong', 'china', 'southkorea', 'malaysia', 'japan', 'chinesetaipei'];
   const FOOTER_TEXT = '蕉流自潛設計';
+  // A value with its label is placed by the block's centre.
   const DEFAULT_POSITIONS = {
-    hudBrand: { x: 18, y: 3 },
     hudClock: { x: 88, y: 3 },
     identityGroup: { x: 27, y: 76 },
-    distanceValue: { x: 21, y: 18 },
-    distanceUnit: { x: 43, y: 24 },
-    elapsedValue: { x: 62, y: 21 },
-    elapsedLabel: { x: 62, y: 15 },
-    lapValue: { x: 85, y: 21 },
-    lapLabel: { x: 85, y: 15 },
-    speedValue: { x: 82, y: 71 },
-    speedLabel: { x: 82, y: 66 },
+    distanceValue: { x: 24, y: 18 },
+    elapsedValue: { x: 62, y: 18 },
+    lapValue: { x: 85, y: 18 },
+    speedValue: { x: 82, y: 68.5 },
     profileTitle: { x: 30, y: 82 },
     profileBlock: { x: 50, y: 89 },
-    footerBrand: { x: 17, y: 96 },
-    totalDistance: { x: 83, y: 96 },
     averageSpeed: { x: 82, y: 60 },
   };
   const DEFAULT_VISIBILITY = {
-    hudBrand: false, hudClock: false, identityGroup: true,
-    distanceValue: true, distanceUnit: true, elapsedValue: true,
-    elapsedLabel: true, lapValue: true, lapLabel: true,
-    speedValue: true, speedLabel: true, profileTitle: false,
-    profileBlock: true, footerBrand: true, totalDistance: false,
-    averageSpeed: false,
+    hudClock: false, identityGroup: true, distanceValue: true, elapsedValue: true,
+    lapValue: true, speedValue: true, profileTitle: false, profileBlock: true, averageSpeed: false,
   };
-  const SETTINGS_RANGES = {
-    itemScale: [0.3, 3.0], rotation: [0, 359], opacity: [0.2, 1.0], fontScale: [0.7, 1.4],
-    verticalOffset: [-15, 25], identityScale: [0.6, 1.8],
+  /** Settings schema for DSHud.makeSettingsModel (PoolHUDSettings.swift). */
+  const HUD_SCHEMA = {
+    storageKey: 'depthstudio.web.pool-hud-settings.v2',
+    presetKeys: { 1: 'depthstudio.web.pool-hud-default-layout.v1', 2: 'depthstudio.web.pool-hud-layout-preset2.v1' },
+    items: HUD_ITEMS,
+    positions: DEFAULT_POSITIONS,
+    visibility: DEFAULT_VISIBILITY,
+    extraDefaults: { displayName: 'name', country: 'chinesetaipei', discipline: 'DYNB' },
+    sanitizeExtra(r, src) {
+      r.displayName = typeof src.displayName === 'string' ? Array.from(src.displayName).slice(0, 30).join('') : 'name';
+      r.country = COUNTRIES.includes(src.country) ? src.country : 'chinesetaipei';
+      r.discipline = DISCIPLINES.includes(src.discipline) ? src.discipline : 'DYNB';
+    },
+    originalColor(id) {
+      return ['profileTitle', 'averageSpeed'].includes(id) ? 'muted' : 'white';
+    },
   };
-
-  function defaultHudSettings() {
-    const positions = {};
-    const transforms = {};
-    for (const item of HUD_ITEMS) {
-      positions[item.id] = { ...DEFAULT_POSITIONS[item.id] };
-      transforms[item.id] = { scale: 1, rotation: 0 };
-    }
-    return {
-      positions, transforms, visibility: { ...DEFAULT_VISIBILITY },
-      opacity: 0.90, fontScale: 0.90, verticalOffset: 0,
-      displayName: 'name', country: 'chinesetaipei', identityScale: 0.80, discipline: 'DYNB',
-    };
-  }
-
-  /** Fills missing keys and clamps values, like PoolHUDSettings.mergingDefaults(). */
-  function mergeHudDefaults(input) {
-    const defaults = defaultHudSettings();
-    const src = input && typeof input === 'object' ? input : {};
-    const num = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
-    const result = {
-      positions: {}, transforms: {}, visibility: {},
-      opacity: clamp(num(src.opacity, defaults.opacity), 0.2, 1),
-      fontScale: clamp(num(src.fontScale, defaults.fontScale), 0.7, 1.4),
-      verticalOffset: clamp(num(src.verticalOffset, defaults.verticalOffset), -15, 25),
-      displayName: typeof src.displayName === 'string' ? Array.from(src.displayName).slice(0, 30).join('') : defaults.displayName,
-      country: COUNTRIES.includes(src.country) ? src.country : 'chinesetaipei',
-      identityScale: clamp(num(src.identityScale, defaults.identityScale), 0.6, 1.8),
-      discipline: DISCIPLINES.includes(src.discipline) ? src.discipline : 'DYNB',
-    };
-    for (const item of HUD_ITEMS) {
-      const p = src.positions && src.positions[item.id];
-      result.positions[item.id] = p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : { ...defaults.positions[item.id] };
-      const t = src.transforms && src.transforms[item.id];
-      result.transforms[item.id] = t && Number.isFinite(t.scale) && Number.isFinite(t.rotation)
-        ? { scale: t.scale, rotation: t.rotation } : { scale: 1, rotation: 0 };
-      const v = src.visibility && src.visibility[item.id];
-      result.visibility[item.id] = typeof v === 'boolean' ? v : (DEFAULT_VISIBILITY[item.id] ?? true);
-    }
-    return result;
-  }
-
-  /** Rotation used by presets and ±90° buttons: within 7° of a right angle snaps to it. */
-  function normalizeRotation(value, snap = true) {
-    let degree = ((Number(value) % 360) + 360) % 360;
-    if (!Number.isFinite(degree)) degree = 0;
-    if (snap) {
-      const nearest = roundHalfAway(degree / 90) * 90;
-      const delta = Math.min(Math.abs(degree - nearest), 360 - Math.abs(degree - nearest));
-      if (delta <= 7) degree = nearest % 360;
-    }
-    return degree;
-  }
-
-  /** Centre-to-centre snapping (2 % of the stage) and 1–99 % clamping used while dragging. */
-  function snapDragPosition(settings, id, x, y) {
-    let sx = x;
-    let sy = y;
-    for (const item of HUD_ITEMS) {
-      if (item.id === id || !(settings.visibility[item.id] ?? true)) continue;
-      const other = settings.positions[item.id];
-      if (!other) continue;
-      if (Math.abs(sx - other.x) < 2) sx = other.x;
-      if (Math.abs(sy - other.y) < 2) sy = other.y;
-    }
-    return { x: clamp(sx, 1, 99), y: clamp(sy, 1, 99) };
-  }
 
   /* ---------------- Distance / speed chart geometry (PoolProfileGeometry) ---------------- */
 
@@ -407,7 +443,7 @@
       return Math.max(t.poolLength, Math.ceil(t.finalDistance / t.poolLength - 1e-9) * t.poolLength);
     }
     /** Speed axis top, in 0.5 m/s steps with some headroom. */
-    get speedLimit() { return Math.max(0.5, Math.ceil(this.timeline.maximumSegmentSpeed * 1.25 * 2) / 2); }
+    get speedLimit() { return Math.max(0.5, Math.ceil(this.timeline.maximumSpeed * 1.2 * 2) / 2); }
     xForTime(time) {
       const span = Math.max(0.001, this.timeline.totalTime);
       const fraction = clamp((time - this.timeline.startTime) / span, 0, 1);
@@ -415,23 +451,24 @@
     }
     yForDistance(distance) { return this.plot.maxY - clamp(distance / this.distanceLimit, 0, 1) * this.plot.height; }
     yForSpeed(speed) { return this.plot.maxY - clamp(speed / this.speedLimit, 0, 1) * this.plot.height; }
-    get distancePoints() { return this.timeline.points.map((p) => ({ x: this.xForTime(p.time), y: this.yForDistance(p.distance) })); }
-    /** Step line: each segment's average speed held flat across the segment. */
-    get speedPoints() {
+    /** At most about 400 points per curve. */
+    static thinned(items, limit = 400) {
+      if (items.length <= limit) return items;
+      const stride = Math.ceil(items.length / limit);
       const result = [];
-      for (const s of this.timeline.segments) {
-        const level = this.yForSpeed(s.speed);
-        result.push({ x: this.xForTime(s.startTime), y: level }, { x: this.xForTime(s.endTime), y: level });
-      }
+      for (let i = 0; i < items.length; i += stride) result.push(items[i]);
+      result.push(items[items.length - 1]);
       return result;
     }
+    get distancePoints() { return PoolProfileGeometry.thinned(this.timeline.distanceSeries).map((p) => ({ x: this.xForTime(p.time), y: this.yForDistance(p.distance) })); }
+    get speedPoints() { return PoolProfileGeometry.thinned(this.timeline.speedSeries).map((p) => ({ x: this.xForTime(p.time), y: this.yForSpeed(p.speed) })); }
   }
   PoolProfileGeometry.gridFractions = [0.25, 0.5, 0.75, 1.0];
 
   return {
     POOL_LENGTHS, FINAL_DISTANCE_RANGE, HUD_ITEMS, LIVE_IDS, DISCIPLINES, COUNTRIES, FOOTER_TEXT,
-    DEFAULT_POSITIONS, DEFAULT_VISIBILITY, SETTINGS_RANGES,
-    PoolSession, PoolTimeline, PoolTimelineError, PoolFormat, PoolProfileGeometry,
-    nodeTitle, formatFixed, defaultHudSettings, mergeHudDefaults, normalizeRotation, snapDragPosition,
+    DEFAULT_POSITIONS, DEFAULT_VISIBILITY, HUD_SCHEMA,
+    PoolSession, PoolTimeline, PoolTimelineError, PoolFormat, PoolProfileGeometry, PoolMotionSignal, STEP_DURATION,
+    nodeTitle, formatFixed,
   };
 });
