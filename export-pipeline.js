@@ -374,6 +374,7 @@ async function exportVideo(job){
     // 進度列不停在 97%：完成時顯示 100% 與用時，失敗時清除（App：輸出結束後改顯示結果）。
     ui.elapsed.textContent=outputVerified?`輸出進度 100%，已完成（用時 ${DSHud.durationText((Date.now()-startedAt)/1000)}）。`:'';
     if(!outputVerified)ui.progress.hidden=true;
+    if(typeof job.dispose==='function'){try{job.dispose();}catch(_){}}
     exportBusy=false;ui.btn.disabled=false;
   }
 }
