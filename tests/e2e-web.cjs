@@ -181,6 +181,9 @@ async function runExport(page, prefix) {
   await press(page, `#${prefix}ExportBtn`);
   await page.waitForFunction(() => !window.DSExport.isBusy(), null, { timeout: 1800000, polling: 1000 });
   const shown = await page.$eval(`#${prefix}ExportDownload`, (a) => a.style.display !== 'none' && !!a.href);
+  const progressText = await page.textContent(`#${prefix}ExportElapsed`);
+  check('04 輸出', page.layout === 'mobile' ? '手機版' : '電腦版', '輸出結束後進度顯示「已完成」（第一輪發現的問題）',
+    shown ? progressText.startsWith('輸出進度 100%，已完成') : progressText === '', progressText);
   return { shown, seconds: Math.round((Date.now() - t0) / 1000), status: await page.textContent(`#${prefix}Status`),
     info: await page.textContent(`#${prefix}ExportInfo`), dialogs: page.dialogs.slice(dialogsBefore) };
 }
