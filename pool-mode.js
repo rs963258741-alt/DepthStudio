@@ -60,7 +60,7 @@
   /* ---------- markup ---------- */
   function panel(title, subtitle, id) {
     const body = el('div', { class: 'panel-body' });
-    return { node: el('div', { class: 'panel', id }, el('h2', { text: title }), subtitle ? el('p', { class: 'sub tight', text: subtitle }) : null, body), body };
+    return { node: el('div', { class: 'panel', id }, el('div', { class: 'panel-title-row' }, el('h2', { text: title }), /^0[2-5] \//.test(title) ? studio.floatingButton() : null), subtitle ? el('p', { class: 'sub tight help', text: subtitle }) : null, body), body };
   }
   function build() {
     studio.buildLeft($('poolLeft'));
@@ -82,7 +82,7 @@
           el('input', { id: 'poolFinalDistance', class: 'num', type: 'number', min: '1', max: '1000', step: '0.5', onchange: (e) => setFinal(Number(e.target.value)) }),
           el('span', { text: 'm' }),
           el('button', { type: 'button', class: 'secondary mini', id: 'poolFinalPlus', 'aria-label': '增加 0.5 公尺', onclick: () => setFinal(Math.min(1000, session.finalDistance + 0.5)) }, '＋'))),
-      el('p', { class: 'sub tight', text: '最後一趟不一定游完整個泳池（例如 137.5 m），轉身節點會依泳池長度自動產生。' }),
+      el('p', { class: 'sub tight help', text: '最後一趟不一定游完整個泳池（例如 137.5 m），轉身節點會依泳池長度自動產生。' }),
       el('div', { class: 'divider' }),
       el('div', { class: 'row' }, el('span', { class: 'label', text: '▶ 目前影片時間' }), el('span', { class: 'cur-time', id: 'poolCurrentTime', text: '尚未匯入影片' })),
       el('div', { class: 'node-list', id: 'poolNodes' }),
@@ -176,12 +176,6 @@
           node.kind === 'checkpoint' ? el('button', { type: 'button', class: 'mini danger', onclick: () => { session.removeNode(node.id); sessionChanged(); refresh(); } }, '刪除校正點') : null));
     })));
   }
-  function speedSourceText(t) {
-    const total = t.segmentSources.length, ai = t.aiSegmentCount;
-    if (ai === total && total > 0) return '速率來源：AI 影像分析（各段距離以標記節點校正）。';
-    if (ai > 0) return `速率來源：${ai}／${total} 段為 AI 影像分析，其餘為模擬浮動（約 ±0.01～0.3 m/s）。`;
-    return '速率來源：模擬浮動（約 ±0.01～0.3 m/s，平均值等於各段實際平均速率）。可按「AI 即時速率分析」改用影像分析。';
-  }
   function timelineWarning(t) {
     const dur = duration();
     if (dur === null) return null;
@@ -205,7 +199,6 @@
       el('div', { class: 'stats' }, stat('總距離', `${P.PoolFormat.distance(t.finalDistance)} m`), stat('閉氣時間', P.PoolFormat.preciseClock(t.totalTime)), stat('平均速率', `${P.PoolFormat.speed(t.averageSpeed)} m/s`)),
       el('div', { class: 'segs' }, ...t.segments.map((s) => el('div', {}, el('span', { text: `${P.PoolFormat.distance(s.startDistance)}–${P.PoolFormat.distance(s.endDistance)} m` }),
         el('span', { text: `${P.formatFixed(s.duration, 1)} 秒` }), el('b', { text: `${P.PoolFormat.speed(s.speed)} m/s` })))),
-      el('p', { class: 'sub', id: 'poolSpeedSource', text: speedSourceText(t) }),
       warning ? el('div', { class: 'warn', id: 'poolTimelineWarning', text: `⚠ ${warning}` }) : null)));
   }
 
@@ -218,7 +211,7 @@
         busy ? el('button', { type: 'button', class: 'secondary mini', id: 'poolAICancel', onclick: () => { analysis.token.cancelled = true; } }, '取消')
           : el('button', { type: 'button', class: 'mini', id: 'poolAIStart', disabled: !studio.videoFile || !t, onclick: confirmAI }, motion ? '重新分析' : '開始分析')),
       busy ? el('progress', { id: 'poolAIProgress', max: '100', value: String(Math.round(analysis.progress * 100)), class: 'export-progress' }) : null,
-      el('p', { class: 'sub', id: 'poolAIMessage', text: analysisMessage || `標記出發與出水後，AI 會分析影片中選手與泳池背景的相對移動，估算每一刻的速率變化；各段總距離仍以你標記的節點為準。無法辨識時，速率會在平均值上下約 0.01～0.3 m/s 自然浮動。\n提醒：${AI_REMINDER}` }))));
+      el('p', { class: 'sub' + (analysisMessage ? '' : ' help'), id: 'poolAIMessage', text: analysisMessage || `標記出發與出水後，AI 會分析影片中選手與泳池背景的相對移動，估算每一刻的速率變化；各段總距離仍以你標記的節點為準。無法辨識時，速率會在平均值上下約 0.01～0.3 m/s 自然浮動。\n提醒：${AI_REMINDER}` }))));
   }
   function confirmAI() {
     if (!window.confirm(`AI 即時速率提醒\n\n${AI_REMINDER}`)) return;

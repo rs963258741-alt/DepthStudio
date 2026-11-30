@@ -30,6 +30,8 @@
   let interpolator = new D.Interpolator(samples);
   let lm = D.landmarks(samples);
   let samplesKey = 'demo';
+  let sessionDives = [];
+  let selectedDive = 0;
   let logFileName = 'V8.18 示範資料';
   const sync = new D.SyncState();
   let errorMessage = null;
@@ -68,7 +70,7 @@
   /* ---------- markup ---------- */
   function panel(title, subtitle, id) {
     const body = el('div', { class: 'panel-body' });
-    const node = el('div', { class: 'panel', id }, el('h2', { text: title }), subtitle ? el('p', { class: 'sub tight', text: subtitle }) : null, body);
+    const node = el('div', { class: 'panel', id }, el('div', { class: 'panel-title-row' }, el('h2', { text: title }), /^0[2-5] \//.test(title) ? studio.floatingButton() : null), subtitle ? el('p', { class: 'sub tight help', text: subtitle }) : null, body);
     return { node, body };
   }
   function build() {
@@ -86,7 +88,7 @@
           el('span', { class: 'sub', id: 'depthVideoName', text: 'MP4 / MOV' }),
           el('input', { id: 'depthVideoFile', type: 'file', accept: 'video/*', onchange: (e) => importVideo(e.target.files && e.target.files[0]) }))),
       el('div', { class: 'actions' }, el('button', { type: 'button', class: 'secondary', id: 'depthLoadDemo', onclick: loadDemo }, '載入示範資料')),
-      el('p', { class: 'sub', text: '支援 ATMOS UDDF，以及 Garmin Dive／Garmin Connect 匯出的單筆潛水 FIT；FIT 檔需包含時間戳與深度樣本。' }));
+      el('p', { class: 'sub help', text: '支援 ATMOS UDDF，以及 Garmin Dive／Garmin Connect 匯出的潛水 FIT；一個 FIT 含多次下潛時會自動分潛，可在 02 選擇。' }));
     // 02
     const p2 = panel('02 / 潛水紀錄摘要與時間同步', '選擇同步模式，一邊看影片一邊擷取時間點。', 'depthSyncPanel');
     p2.body.append(el('details', { class: 'summary-details', id: 'depthSummary' }, el('summary', { id: 'depthSummaryLine' }), el('div', { id: 'depthSummaryBody' })),
@@ -131,7 +133,6 @@
 
   /* ---------- Smart Sync panel ---------- */
   const NUDGES = [[-1, '−1 秒'], [-0.1, '−0.1 秒'], [0.1, '+0.1 秒'], [1, '+1 秒']];
-  const SHORT = { descentStart: '開始下潛', maximum: '最大深度', surface: '回到水面', point: '定位點' };
   function showSync(text, isError = false) { syncMessage = text; syncMessageError = isError; renderSync(); }
   function videoDuration() { return studio.duration > 0 ? studio.duration : null; }
 
@@ -187,7 +188,7 @@
     if (!lm) return null;
     const nodes = [el('p', { class: 'info-line', text: `手錶最大深度 ${P.formatFixed(lm.maximumDepth, 1)} m｜手錶時間 ${D.syncClock(lm.maximumTime(sync.maximumEvent))}` })];
     if (lm.holdDuration > 0.05) {
-      nodes.push(el('p', { class: 'sub tight', text: `最大深度停留 ${Math.round(lm.holdDuration)} 秒（${D.syncClock(lm.firstMaximumTime)}–${D.syncClock(lm.lastMaximumTime)}）。影片時間請標記同一個事件：` }));
+      nodes.push(el('p', { class: 'sub tight help', text: `最大深度停留 ${Math.round(lm.holdDuration)} 秒（${D.syncClock(lm.firstMaximumTime)}–${D.syncClock(lm.lastMaximumTime)}）。影片時間請標記同一個事件：` }));
       const select = el('select', { id: 'depthMaximumEvent', onchange: (e) => { sync.setMaximumEvent(e.target.value, lm); afterSync(); } },
         ...D.MAXIMUM_EVENTS.map((ev) => el('option', { value: ev.id, text: ev.title })));
       select.value = sync.maximumEvent;
@@ -207,22 +208,7 @@
     }
     return null;
   }
-  function checksTable() {
-    const checks = sync.checks(lm);
-    const levelClass = { good: 'ok', adjust: 'adjust', recheck: 'recheck', notSet: 'muted', noData: 'muted' };
-    const rows = [];
-    for (const c of checks) {
-      rows.push(el('tr', {}, el('td', { text: SHORT[c.anchor] }), el('td', { text: c.watchTime === null ? '—' : D.syncClock(c.watchTime) }),
-        el('td', { text: c.videoTime === null ? '—' : D.syncClock(c.videoTime) }), el('td', { text: c.difference === null ? '—' : D.signedSeconds(c.difference) })));
-      if (c.anchor !== 'maximum') {
-        rows.push(el('tr', { class: 'level ' + levelClass[c.level] }, el('td', { colspan: '4', text: `　${c.error === null ? '' : `誤差 ${D.signedSeconds(c.error)}：`}${D.LEVEL_TEXT[c.level]}` })));
-      }
-    }
-    return el('div', {},
-      el('table', { class: 'checks', id: 'depthChecks' }, el('thead', {}, el('tr', {}, ...['時間點', '手錶', '影片', '時間差'].map((t) => el('th', { text: t })))), el('tbody', {}, ...rows)),
-      checks.some((c) => c.level === 'recheck') ? el('p', { class: 'warn', text: '誤差超過 3 秒：影片可能經過剪輯或變速，單一時間偏移無法讓整段同步。建議使用未經剪接及變速的原始影片；網站不會修改手錶數據來強制對齊。' }) : null,
-      el('p', { class: 'sub', text: '誤差判定（0–1 秒良好、1–3 秒建議微調、3 秒以上建議重新確認）為初步建議，會受手錶取樣頻率、開始記錄的深度與數據品質影響。開始下潛／回到水面只在手錶確實記錄到水面時才能驗證。' }));
-  }
+  // (1.7: the 同步誤差驗證 table was removed, as in the app; the checks stay in depth-core for tests.)
   function offsetControls() {
     const value = el('b', { class: 'delay-value', id: 'depthDelayValue', text: D.signedSeconds(sync.delay) });
     const slider = el('input', { type: 'range', id: 'depthDelaySlider', min: '-120', max: '120', step: '0.1',
@@ -247,13 +233,13 @@
           if (sync.applyCalculation(lm)) { showSync(`已自動對齊：偏移 ${D.signedSeconds(sync.delay)}。`); afterSync(); }
         } }, '自動對齊最大深度點'),
         el('button', { type: 'button', class: 'secondary mini', onclick: () => { sync.setDelay(0); afterSync(); } }, '重設偏移')),
-      el('p', { class: 'sub tight', text: '數據顯示太快：將數據延後（＋）。' }),
-      el('p', { class: 'sub tight', text: '數據顯示太慢：將數據提前（−）。' }),
-      el('p', { class: 'sub', text: '滑桿範圍 −120 至 +120 秒，可直接輸入超出範圍的秒數；精度 0.1 秒。' }));
+      el('p', { class: 'sub tight help', text: '數據顯示太快：將數據延後（＋）。' }),
+      el('p', { class: 'sub tight help', text: '數據顯示太慢：將數據提前（−）。' }),
+      el('p', { class: 'sub help', text: '滑桿範圍 −120 至 +120 秒，可直接輸入超出範圍的秒數；精度 0.1 秒。' }));
   }
   function arbitraryPoint() {
     return el('div', { class: 'point-box' },
-      el('p', { class: 'sub', text: '影片沒有拍到最大深度時：選擇影片中的一個時間點，再在手錶深度曲線上選擇代表同一事件的時間點，系統依兩點計算偏移，之後可再微調。請自行確認兩點確實是同一事件，這不代表精確同步。' }),
+      el('p', { class: 'sub help', text: '影片沒有拍到最大深度時：選擇影片中的一個時間點，再在手錶深度曲線上選擇代表同一事件的時間點，系統依兩點計算偏移，之後可再微調。請自行確認兩點確實是同一事件，這不代表精確同步。' }),
       anchorRow('point', '影片時間點', false),
       el('div', { class: 'anchor-row' }, el('div', { class: 'anchor-title' }, el('b', { text: '手錶時間點' }), el('span', { class: 'sub', id: 'depthWatchPoint', text: sync.pointWatchTime === null ? '未設定' : D.syncClock(sync.pointWatchTime) })),
         el('div', { class: 'ops' },
@@ -271,7 +257,7 @@
   let timelineCanvas = null, timelineDrag = null;
   function timelineView() {
     if (!lm || !studio.videoFile || !videoDuration()) {
-      return el('p', { class: 'sub', text: '匯入影片與潛水紀錄後，這裡會顯示影片時間軸與手錶深度曲線。' });
+      return el('p', { class: 'sub help', text: '匯入影片與潛水紀錄後，這裡會顯示影片時間軸與手錶深度曲線。' });
     }
     timelineCanvas = el('canvas', { class: 'sync-timeline', id: 'depthSyncTimeline', 'aria-label': '影片時間軸與手錶深度曲線' });
     const wrap = el('div', { class: 'timeline-wrap' },
@@ -404,25 +390,41 @@
     const content = [];
     if (sync.mode === 'smart') {
       content.push(watchMaximumInfo(), anchorRow('maximum', '影片抵達最大深度時間', true), pendingNotice());
-      if (sync.videoMaximum === null && lm) content.push(el('p', { class: 'sub', text: '播放到抵達最大深度的畫面，按「擷取時間」或輸入時間，即可自動計算偏移。' }));
+      if (sync.videoMaximum === null && lm) content.push(el('p', { class: 'sub help', text: '播放到抵達最大深度的畫面，按「擷取時間」或輸入時間，即可自動計算偏移。' }));
     } else if (sync.mode === 'advanced') {
       content.push(watchMaximumInfo(), anchorRow('descentStart', '開始下潛時間', false), anchorRow('maximum', '抵達最大深度時間', true),
-        anchorRow('surface', '回到水面時間', false), pendingNotice(), checksTable());
+        anchorRow('surface', '回到水面時間', false), pendingNotice());
     } else {
       content.push(anchorRow('maximum', '影片抵達最大深度時間', false), timelineView(), offsetControls(), arbitraryPoint());
     }
     host.replaceChildren(...window.DSStudio.clean(
+      divePicker(),
       el('div', { class: 'row' }, el('b', { text: '同步模式' }), modeSelect),
       el('span', { class: 'sr-only', id: 'depthSyncDelay', 'aria-label': `偏移 ${D.signedSeconds(sync.delay)}`, text: `偏移 ${D.signedSeconds(sync.delay)}｜${D.describeDelay(sync.delay)}` }),
-      !studio.videoFile ? el('p', { class: 'note', text: '⚠ 請先匯入影片：擷取影片時間、跳回時間點與雙時間軸需要影片。' }) : null,
       !lm ? el('p', { class: 'note', text: '⚠ 請先匯入潛水紀錄（FIT／UDDF）：需要手錶的深度數據才能同步。' }) : null,
       ...content,
       videoPositionControls(),
       syncMessage ? el('p', { class: syncMessageError ? 'error' : 'sync-message', id: 'depthSyncMessage', text: syncMessage }) : null,
-      el('p', { class: 'audience', text: `👤 ${mode.audience}` }),
+      el('p', { class: 'audience help', text: `👤 ${mode.audience}` }),
       el('button', { type: 'button', class: 'secondary danger-outline', id: 'depthSyncReset', onclick: () => {
         sync.reset(); pickingWatchPoint = false; showSync('已重設同步：清除所有定位時間，偏移回到 0 秒。'); afterSync();
       } }, '↺ 重設同步')));
+  }
+  /** 選擇潛水 (1.7): shown when the log holds two or more dives. */
+  function divePicker() {
+    if (sessionDives.length < 2) return null;
+    const select = el('select', { id: 'depthDiveSelect', onchange: (e) => selectDive(Number(e.target.value)) },
+      ...sessionDives.map((d) => el('option', { value: String(d.number), text: D.Splitter.title(d) })));
+    select.value = String(selectedDive);
+    return el('div', { class: 'row' }, el('b', { text: '選擇潛水' }), select);
+  }
+  function selectDive(number) {
+    const dive = sessionDives.find((d) => d.number === number);
+    if (!dive || number === selectedDive) return;
+    selectedDive = number;
+    applyRecord(dive.record, logFileName);
+    setStatus(`已切換到第 ${dive.number} 潛（最大 ${P.formatFixed(dive.record.maximumDepthMeters, 1)} m）。請重新設定時間同步。`);
+    renderAll();
   }
   function renderTimeReadouts() {
     const t = $('depthSyncTime');
@@ -461,7 +463,25 @@
     };
     v.requestVideoFrameCallback(cb);
   }
+  /** A new log: split a whole session into single dives (the deepest is shown first). Returns the dives. */
   function setRecord(next, fileName) {
+    sessionDives = D.Splitter.dives(next);
+    if (sessionDives.length) {
+      const dive = sessionDives[D.Splitter.defaultIndex(sessionDives)];
+      selectedDive = dive.number;
+      applyRecord(dive.record, fileName);
+    } else {
+      selectedDive = 0;
+      applyRecord(next, fileName);
+    }
+    return sessionDives;
+  }
+  function sessionNote(format) {
+    if (sessionDives.length < 2) return `${format} 匯入成功：${samples.length} 筆深度樣本。`;
+    const dive = sessionDives.find((d) => d.number === selectedDive);
+    return `${format} 匯入成功：這個紀錄含 ${sessionDives.length} 次潛水，已顯示最深的第 ${dive.number} 潛（${P.formatFixed(dive.record.maximumDepthMeters, 1)} m）；可在 02 選擇其他潛水。`;
+  }
+  function applyRecord(next, fileName) {
     record = next;
     samples = D.prepareSamples(next.samples);
     interpolator = new D.Interpolator(samples);
@@ -484,11 +504,11 @@
         const meta = r.metadata || {};
         setRecord({ manufacturer: 'Garmin', computerModel: meta.modelName || 'Garmin', serialNumber: meta.serialNumber || null, dateTime: meta.startTime || null,
           durationSeconds: r.duration, maximumDepthMeters: r.maxDepth, averageDepthMeters: r.avgDepth, samples: r.samples }, file.name);
-        setStatus(`FIT 匯入成功：${samples.length} 筆深度樣本。${meta.temperatureSampleCount ? '' : '檔案未提供溫度資料，HUD 水溫欄將顯示 --。'}`);
+        setStatus(`${sessionNote('FIT')}${meta.temperatureSampleCount ? '' : '檔案未提供溫度資料，HUD 水溫欄將顯示 --。'}`);
       } else if (ext === 'uddf' || ext === 'xml') {
         setStatus(`正在讀取 ${file.name}…`);
         setRecord(parseUDDF(await file.text()), file.name);
-        setStatus(`UDDF 匯入成功：${samples.length} 筆深度樣本。`);
+        setStatus(sessionNote('UDDF'));
       } else {
         errorMessage = '不支援的潛水紀錄格式。請選擇 FIT、UDDF 或 XML。';
         setStatus('請確認你選取的是單筆潛水紀錄原始檔。');
@@ -589,6 +609,6 @@
   window.DepthStudioDepthUI = {
     setActive(on) { studio.setActive(on); if (on) { renderSync(); } },
     studio, sync, get landmarks() { return lm; }, get samples() { return samples; }, get record() { return record; },
-    importVideo, importLog, loadDemo, parseUDDF, exportJob,
+    importVideo, importLog, loadDemo, parseUDDF, exportJob, get sessionDives() { return sessionDives; }, selectDive,
   };
 })();

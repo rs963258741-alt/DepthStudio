@@ -168,6 +168,37 @@
     },
   };
 
+  /**
+   * Output frame rate (app 1.6 ExportFrameRate): the source's rate snapped to a standard rate,
+   * at most 120 fps, and at most 60 fps for 4K-class outputs (> 2.5 MP). Above 30 fps, outputs
+   * beyond H.264 level 4.2 (1080p60) use HEVC.
+   */
+  const ExportFrameRate = {
+    standard: [24000 / 1001, 24, 25, 30000 / 1001, 30, 48000 / 1001, 48, 50, 60000 / 1001, 60, 100, 120000 / 1001, 120],
+    largeOutputPixels: 2500000,
+    h264MacroblocksPerSecond: 522240,
+    snap(fps) {
+      if (!(fps >= 1) || !Number.isFinite(fps)) return 30;
+      const nearest = this.standard.reduce((a, b) => (Math.abs(b - fps) < Math.abs(a - fps) ? b : a));
+      return Math.abs(nearest - fps) / fps < 0.004 ? nearest : fps;
+    },
+    maximum(w, h) { return w * h > this.largeOutputPixels ? 60 : 120; },
+    needsHEVC(fps, w, h) { return fps > 30.5 && Math.ceil(w / 16) * Math.ceil(h / 16) * fps > this.h264MacroblocksPerSecond; },
+    /** { source, target, reduced, reason, preferHEVC } */
+    plan(sourceFps, w, h) {
+      const source = this.snap(sourceFps);
+      const maximum = this.maximum(w, h);
+      const target = source > maximum + 0.5 ? maximum : source;
+      return { source, target, reduced: target < source - 0.01, reason: target < source - 0.01 ? `${w}×${h} 的輸出最高 ${maximum} FPS` : null,
+        preferHEVC: this.needsHEVC(target, w, h) };
+    },
+    /** 「59.94 FPS」「60 FPS」 */
+    label(fps) {
+      const r = Math.round(fps * 100) / 100;
+      return r === Math.round(r) ? `${Math.round(r)} FPS` : `${r.toFixed(2)} FPS`;
+    },
+  };
+
   /* ---------------- Snapping, rotation ---------------- */
   /** Stage centre first (2 %), then the centres of the other visible fields; 1–99 %. */
   function snap(x, y, verticalOffset, others) {
@@ -181,6 +212,19 @@
     return { x: clamp(sx, 1, 99), y: clamp(sy, 1, 99) };
   }
   const isCentered = (v) => Math.abs(v - 50) < 0.001;
+  /** 1.7: the same pull in every output shape — a fixed distance on the screen (6 px). */
+  const SNAP_POINTS = 6;
+  function snapFixed(x, y, verticalOffset, others, stageW, stageH) {
+    const tx = SNAP_POINTS / Math.max(1, stageW) * 100, ty = SNAP_POINTS / Math.max(1, stageH) * 100;
+    let sx = x, sy = y, snappedX = false, snappedY = false;
+    if (Math.abs(sx - 50) < tx) { sx = 50; snappedX = true; }
+    if (Math.abs(sy + verticalOffset - 50) < ty) { sy = 50 - verticalOffset; snappedY = true; }
+    for (const o of others) {
+      if (!snappedX && Math.abs(sx - o.x) < tx) { sx = o.x; snappedX = true; }
+      if (!snappedY && Math.abs(sy - o.y) < ty) { sy = o.y; snappedY = true; }
+    }
+    return { x: clamp(sx, 1, 99), y: clamp(sy, 1, 99) };
+  }
   function normalizeRotation(value, snapToRight = true) {
     let deg = ((Number(value) % 360) + 360) % 360;
     if (!Number.isFinite(deg)) deg = 0;
@@ -454,6 +498,28 @@
     return field;
   }
 
+  /**
+   * A value and its label in one block (1.7, HUDLabeledValueLayout): label above the value
+   * (or below with labelFirst false), centred, moving / scaling / rotating together.
+   */
+  function renderLabeledText(text, lk, labelText, labelFirst, style, unit, k, unitLabel) {
+    const value = renderText(text, lk, style, unit, k, unitLabel);
+    const label = renderText(labelText, LOOKS.label, style, unit, k);
+    const vm = fontMetrics(font(lk.weight, fontSize(lk, unit), lk.design));
+    const lm = fontMetrics(font(LOOKS.label.weight, fontSize(LOOKS.label, unit), LOOKS.label.design));
+    const valueH = vm.ascent + vm.descent, labelH = lm.ascent + lm.descent, gap = unit * 0.006;
+    const w = Math.max(value.w, label.w), h = labelH + gap + valueH;
+    const labelCY = labelFirst ? labelH / 2 : valueH + gap + labelH / 2;
+    const valueCY = labelFirst ? labelH + gap + valueH / 2 : valueH / 2;
+    const pad = Math.max(value.pad, label.pad);
+    const canvas = makeCanvas(w * k + pad * 2, h * k + pad * 2);
+    const ctx = canvas.getContext('2d');
+    const put = (f, cy) => ctx.drawImage(f.canvas, pad + (w / 2) * k - f.w * k / 2 - f.pad, pad + cy * k - f.h * k / 2 - f.pad);
+    put(label, labelCY);
+    put(value, valueCY);
+    return { canvas, w, h, k, pad };
+  }
+
   /** Flag + name + type as one group (HUDIdentityView / HUDLayerFactory.identity). */
   function renderIdentity(name, type, flagImage, identityScale, style, unit, k) {
     const m = identityMetrics(unit, identityScale);
@@ -585,25 +651,37 @@
     ctx.strokeRect(-hw, -hh, hw * 2, hh * 2);
     ctx.restore();
   }
+  /**
+   * The field under (px, py): a field whose own frame contains the point wins (topmost first);
+   * otherwise the nearest field whose extra touch area (box.hitPad, device px; 18 pt for text
+   * fields, none for the chart and the gauge — app 1.7 HUDHitArea) contains it.
+   */
   function hitTest(boxes, px, py) {
+    let best = null, bestDistance = Infinity;
     for (let i = boxes.length - 1; i >= 0; i--) {
       const b = boxes[i];
       const dx = px - b.cx, dy = py - b.cy;
       const cos = Math.cos(-b.angle), sin = Math.sin(-b.angle);
-      const lx = (dx * cos - dy * sin) / b.k, ly = (dx * sin + dy * cos) / b.k;
-      const pad = 6 / b.k;
-      if (Math.abs(lx) <= b.halfW + pad && Math.abs(ly) <= b.halfH + pad) return b.id;
+      const lx = Math.abs(dx * cos - dy * sin), ly = Math.abs(dx * sin + dy * cos);
+      const hw = b.halfW * b.k, hh = b.halfH * b.k;
+      if (lx <= hw && ly <= hh) return b.id;
+      const pad = b.hitPad || 0;
+      if (lx <= hw + pad && ly <= hh + pad) {
+        const distance = Math.hypot(Math.max(0, lx - hw), Math.max(0, ly - hh));
+        if (distance < bestDistance) { bestDistance = distance; best = b.id; }
+      }
     }
-    return null;
+    return best;
   }
+
 
   return {
     clamp, COLORS, CHART, css, withAlpha, toHex, fromHex,
     DEFAULT_STYLE, SHADOW_RANGE, CONTRAST_RANGE, sanitizeStyle, isDefaultStyle, styleText, styleGlow, glowOpacity, accent, adjusted, dropShadow,
     LOOKS, fontSize, font, FAMILIES, unitOf, pointOf, identityMetrics,
-    ASPECTS, aspectRatio, ExportSizing, snap, isCentered, normalizeRotation,
+    ASPECTS, aspectRatio, ExportSizing, ExportFrameRate, snap, snapFixed, SNAP_POINTS, isCentered, normalizeRotation,
     clock, durationText, progressLabel, ExportNaming, readJSON, writeJSON, removeKey, makeSettingsModel,
-    makeCanvas, textWidth, fontMetrics, fillTracked, renderField, renderText, renderIdentity, renderGraphic, dropShadowSpec,
+    makeCanvas, textWidth, fontMetrics, fillTracked, renderField, renderText, renderLabeledText, renderIdentity, renderGraphic, dropShadowSpec,
     FieldCache, placeField, line, dot, label, drawEditorMarks, hitTest, hasLetterSpacing,
   };
 });

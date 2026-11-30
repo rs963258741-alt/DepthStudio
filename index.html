@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#07111b">
-<title>Depth Studio｜潛水影像 HUD 工作室 V10.0</title>
+<title>Depth Studio｜潛水影像 HUD 工作室 V11.0</title>
 <style>
 :root{--cyan:#3ddef7;--bg:#06101a;--card:#0b1620;--line:#1f4256;--muted:#8cb2bf;--text:#eaf7ff}
 *{box-sizing:border-box}
@@ -49,7 +49,7 @@ h2{font-size:15px;letter-spacing:.06em;margin:0 0 4px;color:#a9eaff}
 .mini-label{font-size:11px;color:var(--muted);font-weight:700;letter-spacing:.04em}
 .stage{position:relative;margin:auto;width:100%;aspect-ratio:9/16;max-width:100%;background:linear-gradient(180deg,#0a3347,#04131c);border-radius:16px;overflow:hidden;border:1px solid #36738e}
 .stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
-.hud-canvas{position:absolute;inset:0;width:100%;height:100%;z-index:3;touch-action:none}
+.hud-canvas{position:absolute;inset:0;width:100%;height:100%;z-index:3;touch-action:manipulation}
 .hud-canvas.dragging{cursor:grabbing!important}
 .stage-empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#8cb8cc;padding:25px;z-index:1}
 .stage-icon{font-size:34px}
@@ -126,18 +126,59 @@ dialog#timeDialog::backdrop{background:#000a}
 dialog#timeDialog input{width:100%;padding:11px;border-radius:10px;background:#0a2030;border:1px solid #32627a;color:var(--text);font-size:16px;margin:10px 0}
 @media(min-width:760px){.mode-cards{grid-template-columns:1fr 1fr}}
 /* 桌上型電腦：預覽固定在左側、依螢幕高度放大；右側設定以兩欄排列，方便全螢幕操作。 */
+/* 說明文字預設隱藏（App 1.6）：右上角「?」顯示／隱藏。 */
+body:not(.show-help) .help{display:none!important}
+.icon-btn{width:34px;height:34px;padding:0;border-radius:50%;background:#0f2a3d;color:var(--cyan);border:1px solid #2f6a85;font-size:15px;font-weight:900}
+.icon-btn.on{background:var(--cyan);color:#001018}
+.layout-switch{display:inline-flex;align-items:center;gap:6px;background:#0f2a3d;color:#d9f6ff;border:1px solid #2f6a85;padding:8px 12px;border-radius:99px;font-size:12px;font-weight:800}
+.layout-switch b{color:var(--cyan)}
+.float-btn{display:none;background:#0a1a26;color:var(--cyan);border:1px solid #2f6a85;border-radius:99px;font-size:12px;padding:6px 10px}
+.float-btn.on{background:var(--cyan);color:#001018}
+.panel-title-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+#floatingPreview{position:fixed;top:72px;right:10px;z-index:50;border:1px solid var(--cyan);border-radius:12px;overflow:hidden;box-shadow:0 10px 30px #000a;background:#000;opacity:.92}
+#floatingPreview canvas{display:block}
+#floatingPreview button{position:absolute;top:4px;right:4px;width:28px;height:28px;padding:0;border-radius:50%;background:#000a;color:#fff;border:1px solid #fff6}
+/* 手機版（直式）：單欄、預覽在上、按鈕與滑桿加大，避免整頁橫向捲動。 */
+body.layout-mobile{overflow-x:hidden}
+body.layout-mobile header{flex-wrap:wrap;padding:10px 12px;gap:8px}
+body.layout-mobile .brand{font-size:17px}body.layout-mobile .brand-logo{height:30px}
+body.layout-mobile .tag{display:none}
+body.layout-mobile .header-right{flex-wrap:wrap;gap:6px;justify-content:flex-end}
+body.layout-mobile main.mode-main{max-width:560px;padding:10px;gap:12px;grid-template-columns:minmax(0,1fr)}
+body.layout-mobile .panel{padding:12px;border-radius:16px}
+body.layout-mobile button{min-height:40px}
+body.layout-mobile button.mini,body.layout-mobile .ops .mini{min-height:36px;padding:6px 10px}
+body.layout-mobile input[type=range]{height:30px}
+body.layout-mobile input[type=range]::-webkit-slider-thumb{width:26px;height:26px}
+body.layout-mobile .float-btn{display:inline-flex}
+body.layout-mobile .anchor-row,body.layout-mobile .node{grid-template-columns:minmax(0,1fr)}
+body.layout-mobile .node{grid-template-columns:26px minmax(0,1fr)}
+body.layout-mobile .node .ops{grid-column:1/-1;justify-content:flex-start}
+body.layout-mobile .anchor-row .ops{justify-content:flex-start}
+body.layout-mobile .import-grid{grid-template-columns:minmax(0,1fr)}
+body.layout-mobile .visibility-list{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+body.layout-mobile .preset-grid button{font-size:11px}
+body.layout-mobile .steps button{min-width:0;flex:1}
+body.layout-mobile .vsteps{grid-template-columns:repeat(2,1fr)}
+body.layout-mobile .mode-select{padding:20px 12px}
+body.layout-mobile .mode-cards{grid-template-columns:minmax(0,1fr)}
+body.layout-mobile .kbd-help{display:none!important}
+.panel,.panel *{min-width:0}
+canvas,video,select,input{max-width:100%}
 @media(min-width:1100px){
-  header{padding:12px 28px}
-  main.mode-main{grid-template-columns:auto minmax(0,1fr);gap:22px;padding:18px 28px 40px;align-items:start}
-  main.mode-main>.left{position:sticky;top:14px;max-height:calc(100vh - 28px);overflow:auto;min-width:380px}
-  main.mode-main .stage{aspect-ratio:auto}
-  main.mode-main>.right{display:block;columns:2 440px;column-gap:18px}
-  main.mode-main>.right>.panel{break-inside:avoid;margin-bottom:18px;display:block}
+  body.layout-desktop header{padding:12px 28px}
+}
+@media(min-width:1100px){
+  body.layout-desktop main.mode-main{grid-template-columns:auto minmax(0,1fr);gap:22px;padding:18px 28px 40px;align-items:start}
+  body.layout-desktop main.mode-main>.left{position:sticky;top:14px;max-height:calc(100vh - 28px);overflow:auto;min-width:380px}
+  body.layout-desktop main.mode-main .stage{aspect-ratio:auto}
+  body.layout-desktop main.mode-main>.right{display:block;columns:2 440px;column-gap:18px}
+  body.layout-desktop main.mode-main>.right>.panel{break-inside:avoid;margin-bottom:18px;display:block}
 }
 </style>
 </head>
 <body>
-<header><div class="brand-wrap"><img class="brand-logo" src="assets/jiaoliu-logo.webp" alt="蕉流自潛"><div class="brand">DEPTH <span>STUDIO</span></div></div><div class="header-right"><button class="mode-switch" id="modeSwitch" type="button" hidden aria-label="切換潛水模式">⇄ <span id="modeSwitchLabel">深度潛水</span></button><div class="tag" id="headerTag">WEB · DESKTOP STUDIO V10.0</div></div></header>
+<header><div class="brand-wrap"><img class="brand-logo" src="assets/jiaoliu-logo.webp" alt="蕉流自潛"><div class="brand">DEPTH <span>STUDIO</span></div></div><div class="header-right"><button class="mode-switch" id="modeSwitch" type="button" hidden aria-label="切換潛水模式">⇄ <span id="modeSwitchLabel">深度潛水</span></button><button class="layout-switch" id="layoutToggle" type="button" aria-label="切換電腦版／手機版版型">版型：<b id="layoutLabel">電腦版</b></button><button class="icon-btn" id="helpToggle" type="button" aria-label="顯示說明" aria-pressed="false">?</button><div class="tag" id="headerTag">WEB · DESKTOP STUDIO V11.0</div></div></header>
 <section class="mode-select" id="modeSelect" aria-labelledby="modeSelectTitle">
 <h1 id="modeSelectTitle">選擇潛水模式</h1>
 <p class="sub">兩種模式使用不同的數據與 HUD 介面。進入後可從右上角的模式按鈕回到這裡。網頁版與 iPhone App 功能相同，介面依電腦全螢幕操作設計。</p>
@@ -149,6 +190,7 @@ dialog#timeDialog input{width:100%;padding:11px;border-radius:10px;background:#0
 <main class="mode-main" id="depthMode" hidden><section class="left panel" id="depthLeft"></section><section class="right" id="depthRight"></section></main>
 <main class="mode-main" id="poolMode" hidden><section class="left panel" id="poolLeft"></section><section class="right" id="poolRight"></section></main>
 <dialog id="timeDialog"><form method="dialog"><b id="timeDialogTitle">輸入影片時間</b><p class="sub" id="timeDialogHint" style="margin:6px 0 0"></p><input id="timeDialogInput" type="text" inputmode="decimal" autocomplete="off"><div class="actions" style="justify-content:flex-end"><button value="cancel" class="secondary" type="submit">取消</button><button value="ok" type="submit" id="timeDialogOk">確定</button></div></form></dialog>
+<div id="floatingPreview" hidden><canvas id="floatingCanvas" aria-label="預覽影像"></canvas><button type="button" id="floatingClose" aria-label="關閉預覽影像">✕</button></div>
 <script src="flags.js"></script>
 <script src="hud-engine.js"></script>
 <script src="pool-timeline.js"></script>
@@ -173,7 +215,7 @@ dialog#timeDialog input{width:100%;padding:11px;border-radius:10px;background:#0
     $('poolMode').hidden = valid !== 'pool';
     $('modeSwitch').hidden = !valid;
     if (valid) $('modeSwitchLabel').textContent = TITLES[valid];
-    $('headerTag').textContent = valid === 'pool' ? 'POOL · DYNAMIC APNEA · V10.0' : valid === 'depth' ? 'DEPTH · OPEN WATER · V10.0' : 'WEB · DESKTOP STUDIO V10.0';
+    $('headerTag').textContent = valid === 'pool' ? 'POOL · DYNAMIC APNEA · V11.0' : valid === 'depth' ? 'DEPTH · OPEN WATER · V11.0' : 'WEB · DESKTOP STUDIO V11.0';
     window.DepthStudioDepthUI.setActive(valid === 'depth');
     window.DepthStudioPoolUI.setActive(valid === 'pool');
     window.scrollTo(0, 0);
@@ -186,6 +228,30 @@ dialog#timeDialog input{width:100%;padding:11px;border-radius:10px;background:#0
   $('modeSwitch').addEventListener('click', () => { if (location.hash) history.pushState(null, '', location.pathname + location.search); showMode(null); });
   window.addEventListener('hashchange', () => showMode(fromHash()));
   window.addEventListener('popstate', () => showMode(fromHash()));
+  // 說明文字：預設隱藏，不存檔（每次開啟都隱藏，與 App 相同）。
+  $('helpToggle').addEventListener('click', () => {
+    const on = !document.body.classList.contains('show-help');
+    document.body.classList.toggle('show-help', on);
+    $('helpToggle').classList.toggle('on', on);
+    $('helpToggle').setAttribute('aria-pressed', String(on));
+    $('helpToggle').setAttribute('aria-label', on ? '隱藏說明' : '顯示說明');
+  });
+  // 電腦版／手機版：第一次依視窗寬度選擇，手動切換後記住偏好。切換只改版面，模式、素材、播放位置、同步偏移與 HUD 都保留。
+  const LAYOUT_KEY = 'depthstudio.web.layout.v1';
+  function applyLayout(layout, remember) {
+    const mobile = layout === 'mobile';
+    document.body.classList.toggle('layout-mobile', mobile);
+    document.body.classList.toggle('layout-desktop', !mobile);
+    $('layoutLabel').textContent = mobile ? '手機版' : '電腦版';
+    $('layoutToggle').setAttribute('aria-label', `切換電腦版／手機版版型（目前：${mobile ? '手機版' : '電腦版'}）`);
+    if (remember) { try { localStorage.setItem(LAYOUT_KEY, layout); } catch (_) { /* ignore */ } }
+    if (!mobile) window.DSFloating.close();
+    window.dispatchEvent(new Event('resize'));
+  }
+  let savedLayout = null;
+  try { savedLayout = localStorage.getItem(LAYOUT_KEY); } catch (_) { savedLayout = null; }
+  applyLayout(savedLayout === 'mobile' || savedLayout === 'desktop' ? savedLayout : (window.innerWidth < 820 ? 'mobile' : 'desktop'), false);
+  $('layoutToggle').addEventListener('click', () => applyLayout(document.body.classList.contains('layout-mobile') ? 'desktop' : 'mobile', true));
   window.DSExport.retireLegacyDownloadWorker();
   showMode(fromHash());
 })();

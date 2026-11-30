@@ -14,18 +14,12 @@
   /** Text of each field: static text, look, live text from a reading, unit. */
   function textSpec(id, timeline) {
     switch (id) {
-      case 'hudBrand': return { text: '● FREEDIVE / POOL DYNAMIC', look: 'brand' };
       case 'hudClock': return timeline ? { text: '00:00', look: 'clock', live: (r) => P.PoolFormat.clock(r.videoTime) } : null;
       case 'distanceValue': return { text: '0.0', look: 'distanceValue', live: (r) => P.PoolFormat.distance(r.distance), unit: 'M', placeholder: '--.-' };
-      case 'elapsedValue': return timeline ? { text: '00:00', look: 'value', live: (r) => P.PoolFormat.clock(r.elapsedSeconds), placeholder: '--:--' } : null;
-      case 'elapsedLabel': return { text: 'DIVE TIME', look: 'label' };
-      case 'lapValue': return timeline ? { text: '01 / 01', look: 'value', live: (r) => P.PoolFormat.lap(r), placeholder: '-- / --' } : null;
-      case 'lapLabel': return { text: 'LAP', look: 'label' };
-      case 'speedValue': return timeline ? { text: '0.00 m/s', look: 'speed', live: (r) => `${P.PoolFormat.speed(r.speed)} m/s` } : null;
-      case 'speedLabel': return { text: 'SPEED', look: 'label' };
+      case 'elapsedValue': return { text: '00:00', look: 'value', live: (r) => P.PoolFormat.clock(r.elapsedSeconds), placeholder: '--:--', label: 'DIVE TIME' };
+      case 'lapValue': return { text: '01 / 01', look: 'value', live: (r) => P.PoolFormat.lap(r), placeholder: '-- / --', label: 'LAP' };
+      case 'speedValue': return { text: '0.00 m/s', look: 'speed', live: (r) => `${P.PoolFormat.speed(r.speed)} m/s`, label: 'SPEED' };
       case 'profileTitle': return { text: 'DISTANCE  /  SPEED PROFILE', look: 'title' };
-      case 'footerBrand': return { text: P.FOOTER_TEXT, look: 'small' };
-      case 'totalDistance': return { text: `TOTAL ${P.PoolFormat.distance(timeline ? timeline.finalDistance : 0)} M`, look: 'small' };
       case 'averageSpeed': return { text: `AVG ${P.PoolFormat.speed(timeline ? timeline.averageSpeed : 0)} M/S`, look: 'small' };
       default: return null;
     }
@@ -97,7 +91,9 @@
       const spec = textSpec(id, timeline);
       if (!spec) return null;
       const text = reading && spec.live ? spec.live(reading) : (spec.placeholder || spec.text);
-      const field = cache.get(`t|${id}|${text}|${unit}|${k}|${sk}`, () => H.renderText(text, H.LOOKS[spec.look], style, unit, k, spec.unit));
+      const field = cache.get(`t|${id}|${text}|${unit}|${k}|${sk}`, () => (spec.label
+        ? H.renderLabeledText(text, H.LOOKS[spec.look], spec.label, true, style, unit, k, spec.unit)
+        : H.renderText(text, H.LOOKS[spec.look], style, unit, k, spec.unit)));
       return { field };
     };
   }

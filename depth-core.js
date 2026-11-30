@@ -16,72 +16,50 @@
   const pad2 = (n) => String(n).padStart(2, '0');
 
   /* ---------------- HUD fields (HUDSettings.swift) ---------------- */
+  /* 1.7: values and their labels are one block; brand text, video time, chart title, device name
+     and maximum depth were removed (old settings drop them). */
   const HUD_ITEMS = [
-    { id: 'hudBrand', title: '品牌文字' },
-    { id: 'hudClock', title: '影片時間' },
     { id: 'identityGroup', title: '姓名、國旗與潛水種類' },
     { id: 'depthValue', title: '即時深度數值與單位' },
-    { id: 'elapsedValue', title: '潛水時間數值' },
-    { id: 'elapsedLabel', title: '潛水時間標籤' },
-    { id: 'tempValue', title: '水溫數值' },
-    { id: 'tempLabel', title: '水溫標籤' },
-    { id: 'speedValue', title: '深度變化速度數值' },
-    { id: 'speedLabel', title: '深度變化速度標籤' },
-    { id: 'profileTitle', title: '深度曲線標題' },
+    { id: 'elapsedValue', title: '潛水時間（數值與標籤）' },
+    { id: 'tempValue', title: '水溫（數值與標籤）' },
+    { id: 'speedValue', title: '深度變化速度（數值與標籤）' },
     { id: 'profileBlock', title: '深度曲線圖' },
     { id: 'depthGauge', title: '垂直深度指示計' },
-    { id: 'footerBrand', title: '裝置名稱' },
-    { id: 'maxDepth', title: '最大深度' },
   ];
   /** Shown only while the recorded dive covers the current video time. */
-  const LIVE_IDS = new Set(['hudClock', 'depthValue', 'elapsedValue', 'elapsedLabel', 'tempValue', 'tempLabel', 'speedValue', 'speedLabel']);
+  const LIVE_IDS = new Set(['depthValue', 'elapsedValue', 'tempValue', 'speedValue']);
   const DIVE_TYPES = ['CWTB', 'CNF', 'CWT', 'FIM', 'VWT', 'DPV'];
   const COUNTRIES = ['roc', 'hongkong', 'china', 'southkorea', 'malaysia', 'japan', 'chinesetaipei'];
   const HUD_SCHEMA = {
     storageKey: 'depthstudio.web.hud-settings.v2',
     presetKeys: { 1: 'depthstudio.web.hud-default-layout.v1', 2: 'depthstudio.web.hud-layout-preset2.v1' },
     items: HUD_ITEMS,
+    // A value with its label is placed by the block's centre.
     positions: {
-      hudBrand: { x: 16, y: 3 }, hudClock: { x: 88, y: 3 }, identityGroup: { x: 25, y: 76 },
-      depthValue: { x: 20, y: 18 }, elapsedValue: { x: 55, y: 21 }, elapsedLabel: { x: 55, y: 15 },
-      tempValue: { x: 82, y: 21 }, tempLabel: { x: 82, y: 15 }, speedValue: { x: 82, y: 71 },
-      speedLabel: { x: 82, y: 78 }, profileTitle: { x: 30, y: 82 }, profileBlock: { x: 50, y: 89 },
-      depthGauge: { x: 86, y: 46 }, footerBrand: { x: 17, y: 96 }, maxDepth: { x: 83, y: 96 },
+      identityGroup: { x: 25, y: 76 }, depthValue: { x: 20, y: 18 }, elapsedValue: { x: 55, y: 18 },
+      tempValue: { x: 82, y: 18 }, speedValue: { x: 82, y: 74 }, profileBlock: { x: 50, y: 89 }, depthGauge: { x: 86, y: 46 },
     },
-    visibility: {
-      hudBrand: false, hudClock: false, identityGroup: true, depthValue: true, elapsedValue: true,
-      elapsedLabel: true, tempValue: true, tempLabel: true, speedValue: true, speedLabel: true,
-      profileTitle: false, profileBlock: true, depthGauge: true, footerBrand: false, maxDepth: false,
-    },
+    visibility: { identityGroup: true, depthValue: true, elapsedValue: true, tempValue: true, speedValue: true, profileBlock: true, depthGauge: true },
     extraDefaults: { displayName: 'name', country: 'chinesetaipei', divingType: 'CWTB' },
     sanitizeExtra(r, src) {
       r.displayName = typeof src.displayName === 'string' ? Array.from(src.displayName).slice(0, 30).join('') : 'name';
       r.country = COUNTRIES.includes(src.country) ? src.country : 'chinesetaipei';
       r.divingType = DIVE_TYPES.includes(src.divingType) ? src.divingType : 'CWTB';
     },
-    originalColor(id) {
-      return ['hudBrand', 'elapsedLabel', 'tempLabel', 'speedLabel', 'profileTitle', 'footerBrand', 'maxDepth'].includes(id) ? 'muted' : 'white';
-    },
+    originalColor() { return 'white'; },
   };
 
   const fixed = (v, d) => (Pool ? Pool.formatFixed(v, d) : Number(v).toFixed(d));
   const timeLabel = (s) => { const v = Math.max(0, Math.floor(s)); return pad2(Math.floor(v / 60)) + ':' + pad2(v % 60); };
 
-  /** Text of each depth HUD field: static text, look name, live text from a reading, unit. */
-  function textSpec(id, maximumDepth, deviceName) {
+  /** Text of each depth HUD field: placeholder, look, live text, unit, and (1.7) its label. */
+  function textSpec(id) {
     switch (id) {
-      case 'hudBrand': return { text: '● FREEDIVE / MISSION 02', look: 'brand' };
-      case 'hudClock': return { text: '00:00', look: 'clock', live: (r) => timeLabel(r.elapsedSeconds) };
       case 'depthValue': return { text: '--.-', look: 'depthValue', live: (r) => fixed(r.depthMeters, 1), unit: 'M' };
-      case 'elapsedValue': return { text: '--:--', look: 'value', live: (r) => timeLabel(r.elapsedSeconds) };
-      case 'elapsedLabel': return { text: 'DIVE TIME', look: 'label' };
-      case 'tempValue': return { text: '--', look: 'value', live: (r) => (r.temperatureCelsius === null || r.temperatureCelsius === undefined || !Number.isFinite(r.temperatureCelsius) ? '--' : fixed(r.temperatureCelsius, 1) + '°') };
-      case 'tempLabel': return { text: 'WATER TEMP', look: 'label' };
-      case 'speedValue': return { text: '0.0 m/s', look: 'speed', live: (r) => fixed(r.verticalSpeed ?? 0, 1) + ' m/s' };
-      case 'speedLabel': return { text: 'DEPTH / SEC', look: 'label' };
-      case 'profileTitle': return { text: 'DEPTH PROFILE  /  0 M ↓ MAX DEPTH', look: 'title' };
-      case 'footerBrand': return { text: deviceName ? String(deviceName).toUpperCase() : 'DEPTH STUDIO', look: 'small' };
-      case 'maxDepth': return { text: `MAX ${fixed(maximumDepth, 1)} M`, look: 'small' };
+      case 'elapsedValue': return { text: '--:--', look: 'value', live: (r) => timeLabel(r.elapsedSeconds), label: 'DIVE TIME', labelFirst: true };
+      case 'tempValue': return { text: '--', look: 'value', live: (r) => (r.temperatureCelsius === null || r.temperatureCelsius === undefined || !Number.isFinite(r.temperatureCelsius) ? '--' : fixed(r.temperatureCelsius, 1) + '°'), label: 'WATER TEMP', labelFirst: true };
+      case 'speedValue': return { text: '0.0 m/s', look: 'speed', live: (r) => fixed(r.verticalSpeed ?? 0, 1) + ' m/s', label: 'DEPTH / SEC', labelFirst: false };
       default: return null;
     }
   }
@@ -125,6 +103,77 @@
       durationSeconds: 36, maximumDepthMeters: 11.9, averageDepthMeters: 6.9,
       samples: DEMO_DEPTHS.map((d, i) => ({ t: i, d, temp: 29.4 })),
     };
+  }
+
+  /* ---------------- Garmin session → single dives (DiveSession.swift, 1.7) ---------------- */
+  const Splitter = {
+    startDepth: 1.2, surfaceDepth: 0.6, minimumMaximumDepth: 2.0, minimumDuration: 5.0,
+    /** Single dives of a record, or [] when it holds at most one dive (the record is used as is). */
+    dives(record) {
+      const samples = record.samples.filter((s) => Number.isFinite(s.t) && Number.isFinite(s.d)).slice().sort((a, b) => a.t - b.t);
+      if (samples.length < 3) return [];
+      const ranges = [];
+      let start = null;
+      samples.forEach((s, index) => {
+        if (start === null && s.d >= this.startDepth) {
+          let first = index;
+          while (first > 0 && samples[first - 1].d >= this.surfaceDepth) first--;
+          start = first;
+        } else if (start !== null && s.d < this.surfaceDepth) {
+          ranges.push([start, index - 1]);
+          start = null;
+        }
+      });
+      if (start !== null) ranges.push([start, samples.length - 1]);
+      const kept = [];
+      for (const [lo, hi] of ranges) {
+        const maximum = Math.max(...samples.slice(lo, hi + 1).map((s) => s.d));
+        const lower = Math.max(0, lo - 1), upper = Math.min(samples.length - 1, hi + 1);
+        if (maximum >= this.minimumMaximumDepth && samples[upper].t - samples[lower].t >= this.minimumDuration) kept.push([lower, upper]);
+      }
+      if (kept.length < 2) return [];
+      return kept.map(([lower, upper], i) => {
+        const part = samples.slice(lower, upper + 1);
+        const origin = part[0].t;
+        const rebased = part.map((s) => ({ t: s.t - origin, d: s.d, temp: s.temp }));
+        return {
+          number: i + 1, startOffset: origin - samples[0].t,
+          record: {
+            ...record, dateTime: shiftDate(record.dateTime, origin - samples[0].t),
+            durationSeconds: rebased[rebased.length - 1].t, maximumDepthMeters: Math.max(...rebased.map((s) => s.d)),
+            averageDepthMeters: averageDepth(rebased), samples: rebased,
+          },
+        };
+      });
+    },
+    /** The dive shown first: the deepest one. */
+    defaultIndex(dives) {
+      let best = 0;
+      dives.forEach((d, i) => { if (d.record.maximumDepthMeters > dives[best].record.maximumDepthMeters) best = i; });
+      return best;
+    },
+    /** 「第 3 潛・最大 23.4 m・01:12」 */
+    title(dive) {
+      const sec = Math.max(0, Math.round(dive.record.durationSeconds));
+      return `第 ${dive.number} 潛・最大 ${fixed(dive.record.maximumDepthMeters, 1)} m・${pad2(Math.floor(sec / 60))}:${pad2(sec % 60)}`;
+    },
+  };
+  /** Time-weighted average depth. */
+  function averageDepth(samples) {
+    if (samples.length < 2) return samples.length ? samples[0].d : 0;
+    let area = 0, elapsed = 0;
+    for (let i = 1; i < samples.length; i++) {
+      const dt = samples[i].t - samples[i - 1].t;
+      if (!(dt > 0)) continue;
+      area += (samples[i - 1].d + samples[i].d) / 2 * dt; elapsed += dt;
+    }
+    return elapsed > 0 ? area / elapsed : samples.reduce((a, s) => a + s.d, 0) / samples.length;
+  }
+  function shiftDate(text, seconds) {
+    if (!text) return text;
+    const date = new Date(text);
+    if (Number.isNaN(date.getTime())) return text;
+    return new Date(date.getTime() + seconds * 1000).toISOString();
   }
 
   /* ---------------- Smart Sync (DiveSync.swift) ---------------- */
@@ -382,7 +431,8 @@
   }
 
   return {
-    HUD_ITEMS, LIVE_IDS, DIVE_TYPES, COUNTRIES, HUD_SCHEMA, textSpec, timeLabel,
+    HUD_ITEMS, LIVE_IDS, DIVE_TYPES, COUNTRIES, HUD_SCHEMA, textSpec, timeLabel, Splitter, averageDepth,
+    LARGE_IDS: new Set(['profileBlock', 'depthGauge']),
     Interpolator, prepareSamples, demoRecord, DEMO_DEPTHS,
     SYNC_MODES, MAXIMUM_EVENTS, SYNC_POINTS, LEVEL_TEXT, landmarks, SyncState, syncClock, signedSeconds, describeDelay, parseDelay, checkLevel,
     DepthProfileGeometry, DepthGaugeGeometry, gaugeScale, GAUGE_COLORS, sampleTimes, quantize,

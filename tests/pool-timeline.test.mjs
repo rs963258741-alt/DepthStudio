@@ -193,11 +193,11 @@ test('chart geometry: axis limits follow the speed profile', () => {
   assert.ok(g.speedPoints.length <= 401 && g.distancePoints.length <= 402);
 });
 
-test('HUD fields: 15 items (the unit is part of the distance value)', () => {
-  assert.equal(P.HUD_ITEMS.length, 15);
-  assert.ok(!P.HUD_ITEMS.some((i) => i.id === 'distanceUnit'));
-  assert.deepEqual(P.DEFAULT_POSITIONS.distanceValue, { x: 24, y: 18 });
-  assert.equal(P.DEFAULT_VISIBILITY.footerBrand, true);
+test('HUD fields (app 1.7): 9 items, values and labels in one block', () => {
+  assert.deepEqual(P.HUD_ITEMS.map((i) => i.id), ['hudClock', 'identityGroup', 'distanceValue', 'elapsedValue', 'lapValue', 'speedValue', 'profileTitle', 'profileBlock', 'averageSpeed']);
+  assert.deepEqual(P.DEFAULT_POSITIONS.speedValue, { x: 82, y: 68.5 });
+  assert.equal(P.DEFAULT_VISIBILITY.averageSpeed, false);
   assert.equal(P.HUD_SCHEMA.extraDefaults.discipline, 'DYNB');
-  assert.equal(P.HUD_SCHEMA.originalColor('lapLabel'), 'muted');
+  assert.equal(P.HUD_SCHEMA.originalColor('lapValue'), 'white');
+  assert.equal(P.HUD_SCHEMA.originalColor('profileTitle'), 'muted');
 });

@@ -374,21 +374,16 @@
 
   /* ---------------- HUD settings (PoolHUDSettings.swift) ---------------- */
 
+  /* 1.7: values and labels are one block; brand text, 蕉流自潛設計 and total distance were removed. */
   const HUD_ITEMS = [
-    { id: 'hudBrand', title: '品牌文字' },
     { id: 'hudClock', title: '影片時間' },
     { id: 'identityGroup', title: '姓名、國旗與項目' },
     { id: 'distanceValue', title: '累積距離數值與單位' },
-    { id: 'elapsedValue', title: '閉氣時間數值' },
-    { id: 'elapsedLabel', title: '閉氣時間標籤' },
-    { id: 'lapValue', title: '目前趟次數值' },
-    { id: 'lapLabel', title: '目前趟次標籤' },
-    { id: 'speedValue', title: '估算速率數值' },
-    { id: 'speedLabel', title: '估算速率標籤' },
+    { id: 'elapsedValue', title: '閉氣時間（數值與標籤）' },
+    { id: 'lapValue', title: '目前趟次（數值與標籤）' },
+    { id: 'speedValue', title: '估算速率（數值與標籤）' },
     { id: 'profileTitle', title: '距離／速率曲線標題' },
     { id: 'profileBlock', title: '距離／速率雙曲線圖' },
-    { id: 'footerBrand', title: '蕉流自潛設計' },
-    { id: 'totalDistance', title: '總距離' },
     { id: 'averageSpeed', title: '平均速率' },
   ];
   /** Fields whose text changes with the video time. */
@@ -396,30 +391,21 @@
   const DISCIPLINES = ['DYN', 'DYNB', 'DNF'];
   const COUNTRIES = ['roc', 'hongkong', 'china', 'southkorea', 'malaysia', 'japan', 'chinesetaipei'];
   const FOOTER_TEXT = '蕉流自潛設計';
+  // A value with its label is placed by the block's centre.
   const DEFAULT_POSITIONS = {
-    hudBrand: { x: 18, y: 3 },
     hudClock: { x: 88, y: 3 },
     identityGroup: { x: 27, y: 76 },
     distanceValue: { x: 24, y: 18 },
-    elapsedValue: { x: 62, y: 21 },
-    elapsedLabel: { x: 62, y: 15 },
-    lapValue: { x: 85, y: 21 },
-    lapLabel: { x: 85, y: 15 },
-    speedValue: { x: 82, y: 71 },
-    speedLabel: { x: 82, y: 66 },
+    elapsedValue: { x: 62, y: 18 },
+    lapValue: { x: 85, y: 18 },
+    speedValue: { x: 82, y: 68.5 },
     profileTitle: { x: 30, y: 82 },
     profileBlock: { x: 50, y: 89 },
-    footerBrand: { x: 17, y: 96 },
-    totalDistance: { x: 83, y: 96 },
     averageSpeed: { x: 82, y: 60 },
   };
   const DEFAULT_VISIBILITY = {
-    hudBrand: false, hudClock: false, identityGroup: true,
-    distanceValue: true, elapsedValue: true,
-    elapsedLabel: true, lapValue: true, lapLabel: true,
-    speedValue: true, speedLabel: true, profileTitle: false,
-    profileBlock: true, footerBrand: true, totalDistance: false,
-    averageSpeed: false,
+    hudClock: false, identityGroup: true, distanceValue: true, elapsedValue: true,
+    lapValue: true, speedValue: true, profileTitle: false, profileBlock: true, averageSpeed: false,
   };
   /** Settings schema for DSHud.makeSettingsModel (PoolHUDSettings.swift). */
   const HUD_SCHEMA = {
@@ -435,8 +421,7 @@
       r.discipline = DISCIPLINES.includes(src.discipline) ? src.discipline : 'DYNB';
     },
     originalColor(id) {
-      return ['hudBrand', 'elapsedLabel', 'lapLabel', 'speedLabel', 'profileTitle', 'footerBrand', 'totalDistance', 'averageSpeed']
-        .includes(id) ? 'muted' : 'white';
+      return ['profileTitle', 'averageSpeed'].includes(id) ? 'muted' : 'white';
     },
   };
 

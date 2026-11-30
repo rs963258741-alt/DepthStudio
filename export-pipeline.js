@@ -105,7 +105,7 @@ async function verifyMp4Blob(MB,file,sourceStats,targetSize,sourceDuration,sourc
     warnings.push(`片長中繼資料與來源不同（來源 ${sourceDuration.toFixed(2)} 秒、輸出 ${outDuration.toFixed(2)} 秒）`);
   }
   const sampledFps=Number(outRateSample.averagePacketRate)||0;
-  if(sampledFps&&Math.abs(sampledFps-sourceStats.fps)/Math.max(.001,sourceStats.fps)>.03){
+  if(sampledFps&&Math.abs(sampledFps-sourceStats.fps)/Math.max(.001,sourceStats.fps)>.03&&!(sourceStats.fps>60.5)){
     warnings.push(`輸出抽樣 FPS 約 ${sampledFps.toFixed(2)}，來源平均 ${sourceStats.fps.toFixed(2)}`);
   }
   return {actualW,actualH,outDuration,sampledFps,outAudio,warnings,packetCount};
@@ -174,6 +174,13 @@ async function makeOutputDestination(MB,fileName,estimatedMB){
   return {output,mode:'memory',fileHandle:null};
 }
 
+/** Whether this browser can encode `codec` at the frame size and rate (WebCodecs, any level that fits). */
+async function supportsFrameRate(codec,width,height,bitrate,fps){
+  if(typeof VideoEncoder==='undefined'||typeof VideoEncoder.isConfigSupported!=='function')return true;
+  const strings=codec==='hevc'?['hvc1.1.6.L156.B0','hvc1.1.6.L153.B0','hev1.1.6.L156.B0','hvc1.1.6.L183.B0']:['avc1.640034','avc1.640033','avc1.64003C','avc1.4d0034'];
+  for(const c of strings){try{const r=await VideoEncoder.isConfigSupported({codec:c,width,height,bitrate,framerate:fps});if(r&&r.supported)return true;}catch(_){}}
+  return false;
+}
 async function pickHardwareAcceleration(codec,width,height,bitrate){
   const codecStrings=codec==='hevc'?['hvc1.1.6.L153.B0','hev1.1.6.L153.B0']:['avc1.640033','avc1.4d0033'];
   if(typeof VideoEncoder==='undefined'||typeof VideoEncoder.isConfigSupported!=='function')return 'no-preference';
@@ -188,7 +195,7 @@ async function exportVideo(job){
   if(!sourceFile){ui.status.textContent='請先匯入原始 MP4／MOV 影片。';return;}
   const jobError=job.validate?job.validate():null;
   if(jobError){ui.status.textContent=jobError;if(job.onError)job.onError(jobError);return;}
-  exportBusy=true;ui.btn.disabled=true;
+  exportBusy=true;ui.btn.disabled=true;ui.info.classList.remove('help');
   ui.progress.hidden=false;ui.progress.value=0;
   ui.download.style.display='none';ui.download.removeAttribute('href');ui.download.removeAttribute('download');
   if(activeExportUrl){URL.revokeObjectURL(activeExportUrl);activeExportUrl=null;}
@@ -236,8 +243,27 @@ async function exportVideo(job){
     ui.info.textContent=`來源 ${sourceWidth} × ${sourceHeight}；輸出 ${outW} × ${outH}（${qualityLabel}，依來源畫質，${job.aspectTitle||'原始'} 版型置中裁切）；來源 ${srcStats.fps.toFixed(3)} FPS、${srcStats.count.toLocaleString()} 幀；預估檔案約 ${approxSizeMB.toFixed(0)} MB；輸出檔名 ${outputFileName}（另存新檔，原始影片不變）。`;
     phase('正在檢查編碼能力…',6);
     const quality=new Quality({bitrate:targetBitrate});let codec=null;
-    for(const candidate of ['avc','hevc']){try{if(await canEncodeVideo(candidate,{width:outW,height:outH,quality})){codec=candidate;break;}}catch(_){}}
+    // 影格率（App 1.6）：保留來源影格率（最高 120 FPS，4K 級最高 60 FPS）；超過 30 FPS 且超出 H.264 能力時優先 HEVC。
+    const ratePlan=DSHud.ExportFrameRate.plan(srcStats.fps,outW,outH);
+    let outFps=ratePlan.target,reduceReason=ratePlan.reason;
+    const order=ratePlan.preferHEVC?['hevc','avc']:['avc','hevc'];
+    const pickCodec=async(fps)=>{for(const candidate of order){try{if(await canEncodeVideo(candidate,{width:outW,height:outH,quality})&&await supportsFrameRate(candidate,outW,outH,targetBitrate,fps))return candidate;}catch(_){}}return null;};
+    codec=await pickCodec(outFps);
+    if(!codec){
+      for(const lower of [60,50,30,25]){
+        if(lower>=outFps-0.01)continue;
+        codec=await pickCodec(lower);
+        if(codec){reduceReason=`此瀏覽器無法以 ${DSHud.ExportFrameRate.label(outFps)} 編碼 ${outW} × ${outH}`;outFps=lower;break;}
+      }
+    }
     if(!codec)throw new Error(`此裝置無法以 H.264 或 HEVC 編碼 ${outW} × ${outH}。本次不會偷偷降低解析度。`);
+    const reduced=outFps<ratePlan.source-0.01;
+    if(reduced){
+      // 降幀前一定先告知（App：無法支援時明確提示；網頁：輸出前確認）。
+      const ok=job.confirmFrameRate?await job.confirmFrameRate(ratePlan.source,outFps,reduceReason):window.confirm(`影格率提醒\n\n來源影片為 ${DSHud.ExportFrameRate.label(ratePlan.source)}，但 ${reduceReason}。\n本次將以 ${DSHud.ExportFrameRate.label(outFps)} 輸出，要繼續嗎？`);
+      if(!ok)throw new Error(`已取消輸出：來源 ${DSHud.ExportFrameRate.label(ratePlan.source)}，${reduceReason}。`);
+    }
+    ui.info.textContent+=` 輸出影格率 ${DSHud.ExportFrameRate.label(outFps)}${reduced?`（來源 ${DSHud.ExportFrameRate.label(ratePlan.source)}，已確認降幀）`:'（與來源相同）'}、${codec==='hevc'?'HEVC':'H.264'}。`;
     // 電腦上不一定有硬體編碼器（例如部分 Windows／Linux）。硬體不支援此尺寸時改用瀏覽器預設編碼器，避免輸出失敗。
     const hardwareAcceleration=await pickHardwareAcceleration(codec,outW,outH,targetBitrate);
 
@@ -248,7 +274,7 @@ async function exportVideo(job){
     const renderCache=job.buildCache(outW,outH);
     let renderCanvas=null,renderCtx=null,processedFrames=0;
     const conversionOptions={input,output:destination.output,tracks:'primary',video:{
-      forceTranscode:true,codec,quality,hardwareAcceleration,processedWidth:outW,processedHeight:outH,...(srcStats.fps>60.5?{frameRate:60}:{}),
+      forceTranscode:true,codec,quality,hardwareAcceleration,processedWidth:outW,processedHeight:outH,...(reduced?{frameRate:outFps}:{}),
       process:sample=>{
         if(!renderCanvas){
           renderCanvas=document.createElement('canvas');renderCanvas.width=outW;renderCanvas.height=outH;
@@ -303,12 +329,14 @@ async function exportVideo(job){
     const containerCheck=await validateMp4Container(blob);
     phase('正在檢查影片軌道、編碼與影格封包…',97);
     const verification=await verifyMp4Blob(MB,blob,srcStats,targetSize,sourceDuration,!!audioTrack);
+    // 影格率檢查（App 1.6）：低於預期 85% 視為失敗，不默默降到 30 FPS。
+    if(verification.sampledFps&&verification.sampledFps<outFps*0.85)throw new Error(`輸出影格率約 ${verification.sampledFps.toFixed(2)} FPS，低於預期的 ${DSHud.ExportFrameRate.label(outFps)}。`);
     await attachExportDownload(blob,outputFileName,ui);
     outputVerified=true;
     lastExportFilename=outputFileName;DSHud.ExportNaming.record(outputFileName,job.originalName||sourceFile.name);if(job.onDone)job.onDone(outputFileName);
     ui.progress.value=100;
     const durationText=Number.isFinite(verification.outDuration)?`${verification.outDuration.toFixed(2)} 秒`:'片長中繼資料未提供';
-    const fpsText=verification.sampledFps?`${verification.sampledFps.toFixed(2)} FPS（抽樣）`:'FPS 抽樣未提供';
+    const fpsText=`${DSHud.ExportFrameRate.label(outFps)}・${codec==='hevc'?'HEVC':'H.264'}`+(verification.sampledFps?`（抽樣 ${verification.sampledFps.toFixed(2)} FPS）`:'');
     const moovText=containerCheck.moovAfterMdat?'moov 位於檔案尾端':'moov 位於媒體資料前';
     ui.info.textContent=`MP4 已通過結構與影片軌道檢查（${(blob.size/1024/1024).toFixed(1)} MB）。${verification.actualW} × ${verification.actualH}；${fpsText}；${durationText}；${moovText}；抽樣封包 ${verification.packetCount} 個。${verification.warnings.length?'提醒：'+verification.warnings.join('；'):'影片軌道與音訊軌道檢查通過。'} ${destination.mode==='opfs'?'檔案已分塊寫入網站私有儲存空間，下載連結直接讀取完成的檔案。':destination.mode==='direct-file'?'檔案已寫入選定位置。':'檔案由瀏覽器記憶體建立。'}`;
     ui.status.textContent=`MP4 結構與影片軌道檢查通過：${outputFileName}。請按「下載輸出影片」另存新檔，原始影片不會被修改。`;

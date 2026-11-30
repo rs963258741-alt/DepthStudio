@@ -27,6 +27,11 @@
     return node;
   };
 
+  /** Large fields: no extra touch area, drawn below the text fields (app HUDDragTuning). */
+  const LARGE_IDS = new Set(['profileBlock', 'depthGauge']);
+  /** Extra touch area around text fields, in CSS px (app: 18 pt). */
+  const HIT_PADDING = 18;
+
   /** Child list without null / false entries (replaceChildren would print them as text). */
   const clean = (...nodes) => nodes.flat().filter((n) => n !== null && n !== undefined && n !== false);
 
@@ -51,7 +56,9 @@
   function composeHud(ctx, W, Hh, settings, model, render) {
     const unit = H.unitOf(W, Hh);
     const boxes = [];
-    for (const item of model.items) {
+    // 1.7 drawOrder: the large graphics first, text fields on top (also for touches).
+    const order = model.items.filter((i) => LARGE_IDS.has(i.id)).concat(model.items.filter((i) => !LARGE_IDS.has(i.id)));
+    for (const item of order) {
       const id = item.id;
       if (!(settings.visibility[id] ?? true)) continue;
       const t = settings.transforms[id] || { scale: 1, rotation: 0 };
@@ -104,7 +111,7 @@
       this.video = el('video', { id: `${p}Video`, playsinline: true, preload: 'auto', hidden: true });
       this.canvas = el('canvas', { id: `${p}HudCanvas`, class: 'hud-canvas editing', 'aria-label': 'HUD 預覽' });
       this.empty = el('div', { class: 'stage-empty', id: `${p}Empty` },
-        el('div', {}, el('div', { class: 'stage-icon', text: '◉' }), el('b', { text: this.o.emptyTitle }), el('p', { class: 'sub', text: 'HUD 位置可先在畫面上調整' })));
+        el('div', {}, el('div', { class: 'stage-icon', text: '◉' }), el('b', { text: this.o.emptyTitle }), el('p', { class: 'sub help', text: 'HUD 位置可先在畫面上調整' })));
       this.stage = el('div', { class: 'stage', id: `${p}Stage` }, this.empty, this.video, this.canvas);
       this.playBtn = el('button', { class: 'secondary', type: 'button', id: `${p}Play`, disabled: true, 'aria-label': '播放／暫停', onclick: () => this.togglePlay() }, '▶');
       this.seek = el('input', { type: 'range', id: `${p}Seek`, min: '0', max: '0.1', step: '0.001', value: '0', disabled: true, 'aria-label': '影片時間',
@@ -114,11 +121,11 @@
         onclick: () => this.step(s) }, (s > 0 ? '+' : '') + s + 's'));
       host.append(
         el('div', { class: 'panel-head' }, el('div', {}, el('h2', { text: '影像與 HUD 預覽' }),
-          el('p', { class: 'sub tight', text: '排版開啟時可直接拖曳任一 HUD 欄位；點選後可在 03 調整大小與旋轉。' })), this.editBtn),
+          el('p', { class: 'sub tight help', text: '排版開啟時可直接拖曳任一 HUD 欄位；點選後可在 03 調整大小與旋轉。' })), this.editBtn),
         this.presetRow, this.aspectRow, this.stage,
         el('div', { class: 'transport' }, this.playBtn, this.seek, this.readout),
         el('div', { class: 'actions steps' }, ...this.stepBtns),
-        el('p', { class: 'kbd-help', html: '鍵盤：<kbd>空白鍵</kbd> 播放／暫停　<kbd>←</kbd><kbd>→</kbd> 約一格（0.033 秒）　<kbd>Shift</kbd>＋<kbd>←</kbd><kbd>→</kbd> 0.5 秒' }));
+        el('p', { class: 'kbd-help help', html: '鍵盤：<kbd>空白鍵</kbd> 播放／暫停　<kbd>←</kbd><kbd>→</kbd> 約一格（0.033 秒）　<kbd>Shift</kbd>＋<kbd>←</kbd><kbd>→</kbd> 0.5 秒' }));
       this.bindStage();
       this.renderPresets();
     }
@@ -150,7 +157,7 @@
       } }, '改回原廠預設');
       host.append(
         el('label', { class: 'toggle-row' }, this.editToggle, el('span', { text: '開啟任意排版' })),
-        el('p', { class: 'sub tight', text: '與預覽區的「排版」按鈕同步；開啟後所有 HUD 欄位都可以直接拖曳。' }),
+        el('p', { class: 'sub tight help', text: '與預覽區的「排版」按鈕同步；開啟後所有 HUD 欄位都可以直接拖曳。' }),
         el('div', { class: 'transform-panel' },
           el('div', { class: 'field' }, el('label', { for: `${p}ItemSelect`, text: '目前編輯項目' }), this.itemSelect),
           this.sScale.row, this.sRot.row,
@@ -171,7 +178,7 @@
           el('button', { type: 'button', id: `${p}ResetLayout`, onclick: () => { this.settings = this.model.restoreDefaultPositions(this.settings); this.changed(); this.status(this.model.savedSlots().includes(1) ? '已恢復預設1 的位置、大小與角度。' : '所有 HUD 項目已恢復原廠位置、大小與角度。'); } }, '恢復預設位置'),
           el('button', { type: 'button', class: 'secondary', id: `${p}ResetAppearance`, onclick: () => this.resetAppearance() }, '重設外觀')),
         el('div', { class: 'actions', style: 'align-items:center' }, this.presetNote, this.clearPresetBtn),
-        el('p', { class: 'snap-note', text: '排版模式開啟時，直接拖曳預覽中的任一 HUD 欄位；位置會依畫面比例儲存，項目中心會吸附到畫面正中央（依目前版型）及其他可見欄位。' }));
+        el('p', { class: 'snap-note help', text: '排版模式開啟時，直接拖曳預覽中的任一 HUD 欄位；位置會依畫面比例儲存，項目中心會吸附到畫面正中央（依目前版型）及其他可見欄位。' }));
     }
 
     buildVisibility(host) {
@@ -203,7 +210,7 @@
           ...this.o.typeOptions.map((t) => el('option', { value: t, text: t })));
         nodes.push(el('div', { class: 'field' }, el('label', { for: `${p}Type`, text: this.o.typeTitle }), this.typeSelect));
       }
-      nodes.push(this.sIdentity.row, el('p', { class: 'name-field-note', text: this.o.identityNote }));
+      nodes.push(this.sIdentity.row, el('p', { class: 'name-field-note help', text: this.o.identityNote }));
       host.append(...nodes);
     }
 
@@ -214,11 +221,11 @@
       this.exportProgress = el('progress', { id: `${p}ExportProgress`, max: '100', value: '0', hidden: true, class: 'export-progress' });
       this.exportElapsed = el('div', { class: 'export-note', id: `${p}ExportElapsed`, 'aria-live': 'polite' });
       this.exportDownload = el('a', { id: `${p}ExportDownload`, role: 'button', class: 'download-link', style: 'display:none' }, '下載輸出影片');
-      this.exportInfo = el('div', { class: 'export-note', id: `${p}ExportInfo`, text: '依來源影片畫質輸出 MP4（4K 來源輸出 4K、1080P 來源輸出 1080P）；完成後下載為新的檔案，原始影片不變。' });
+      this.exportInfo = el('div', { class: 'export-note help', id: `${p}ExportInfo`, text: '依來源影片畫質輸出 MP4（4K 來源輸出 4K、1080P 來源輸出 1080P）；完成後下載為新的檔案，原始影片不變。' });
       this.errorBox = el('div', { class: 'error', id: `${p}Error`, hidden: true });
       this.statusBox = el('div', { class: 'status', id: `${p}Status` });
-      host.append(el('p', { class: 'sub', text: intro }), this.spec, el('div', { class: 'actions' }, this.exportBtn),
-        el('div', { class: 'keeps-original', text: '✓ 輸出影片不會覆蓋原始影片。' }),
+      host.append(el('p', { class: 'sub help', text: intro }), this.spec, el('div', { class: 'actions' }, this.exportBtn),
+        el('div', { class: 'keeps-original help', text: '✓ 輸出影片不會覆蓋原始影片。' }),
         this.exportProgress, this.exportElapsed, el('div', { class: 'actions', style: 'margin-top:8px' }, this.exportDownload), this.exportInfo,
         this.errorBox, this.statusBox);
     }
@@ -365,7 +372,7 @@
       if (!this.active) return;
       const ratio = this.stageRatio();
       const left = this.stage.parentElement;
-      const desktop = window.matchMedia('(min-width: 1100px)').matches;
+      const desktop = document.body.classList.contains('layout-desktop') && window.matchMedia('(min-width: 1100px)').matches;
       let w, h;
       if (desktop) {
         const top = this.stage.getBoundingClientRect().top - left.getBoundingClientRect().top;
@@ -401,6 +408,7 @@
       ctx.clearRect(0, 0, W, Hh);
       const render = this.o.previewRenderer(this);
       this.boxes = composeHud(ctx, W, Hh, this.settings, this.model, render);
+      for (const b of this.boxes) b.hitPad = LARGE_IDS.has(b.id) ? 0 : HIT_PADDING * dpr;
       this.dpr = dpr;
       if (this.editing) {
         ctx.save(); ctx.scale(1, 1);
@@ -411,6 +419,15 @@
     bindStage() {
       const c = this.canvas;
       const local = (e) => { const r = c.getBoundingClientRect(); const dpr = this.dpr || 1; return { x: (e.clientX - r.left) * dpr, y: (e.clientY - r.top) * dpr, r }; };
+      // Touch: block page scrolling only when the finger lands on a HUD field while editing,
+      // so the page still scrolls over the rest of the stage.
+      c.addEventListener('touchstart', (e) => {
+        if (!this.editing || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const pt = local(t);
+        if (H.hitTest(this.boxes, pt.x, pt.y)) e.preventDefault();
+      }, { passive: false });
+      c.addEventListener('touchmove', (e) => { if (this.drag) e.preventDefault(); }, { passive: false });
       c.addEventListener('pointerdown', (e) => {
         if (!this.editing) { if (this.videoFile) this.togglePlay(); return; }
         const pt = local(e);
@@ -432,8 +449,8 @@
         if (!this.drag.moved && Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
         this.drag.moved = true;
         const others = this.model.items.filter((i) => i.id !== this.drag.id && (this.settings.visibility[i.id] ?? true)).map((i) => this.settings.positions[i.id]);
-        this.settings.positions[this.drag.id] = H.snap(this.drag.origin.x + dx / r.width * 100, this.drag.origin.y + dy / r.height * 100,
-          this.settings.verticalOffset, others);
+        this.settings.positions[this.drag.id] = H.snapFixed(this.drag.origin.x + dx / r.width * 100, this.drag.origin.y + dy / r.height * 100,
+          this.settings.verticalOffset, others, r.width, r.height);
         this.requestDraw();
       });
       const end = (e) => {
@@ -523,7 +540,24 @@
     step(delta) { if (!this.videoFile) return; this.pause(); this.seekTo(this.currentTime + delta); }
     /** The exact current video time (for 擷取時間 / 標記). */
     preciseTime() { return this.videoFile ? (this.video.currentTime || this.currentTime) : 0; }
+    /** Video frame (cover fit, like the export) + HUD at W×H, for the floating preview. */
+    paintInto(ctx, W, Hh) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#04131c'; ctx.fillRect(0, 0, W, Hh);
+      const v = this.video;
+      if (this.videoFile && v.videoWidth) {
+        const fill = Math.max(W / v.videoWidth, Hh / v.videoHeight);
+        try { ctx.drawImage(v, (W - v.videoWidth * fill) / 2, (Hh - v.videoHeight * fill) / 2, v.videoWidth * fill, v.videoHeight * fill); } catch (_) { /* ignore */ }
+      }
+      composeHud(ctx, W, Hh, this.settings, this.model, this.o.previewRenderer(this));
+    }
+    /** 「預覽影像」 button for a section header (shown in the 手機版 layout). */
+    floatingButton() {
+      const b = el('button', { type: 'button', class: 'float-btn', 'data-float': '1', onclick: () => DSFloating.toggle(this) }, '👁 預覽影像');
+      return b;
+    }
     setActive(on) {
+      if (!on && DSFloating.studio === this) DSFloating.close();
       this.active = on;
       if (!on) this.pause();
       else requestAnimationFrame(() => { this.layoutStage(); this.requestDraw(); });
@@ -572,5 +606,44 @@
     },
   };
   window.DSDialog = DSDialog;
+
+  /**
+   * 浮動「預覽影像」(app FloatingPreviewPanel) for the 手機版 layout: the live video with the HUD
+   * at the same proportions as the stage and the export, while adjusting settings further down.
+   */
+  const DSFloating = {
+    studio: null, raf: null,
+    toggle(studio) { if (this.studio === studio) this.close(); else this.open(studio); },
+    open(studio) {
+      this.studio = studio;
+      document.getElementById('floatingPreview').hidden = false;
+      document.querySelectorAll('[data-float]').forEach((b) => { b.classList.add('on'); b.textContent = '👁 關閉預覽'; });
+      const loop = () => {
+        if (!this.studio) return;
+        const ratio = this.studio.stageRatio();
+        const w = ratio >= 1 ? 250 : Math.min(170, 300 * ratio), h = w / ratio;
+        const c = document.getElementById('floatingCanvas');
+        const dpr = Math.min(3, window.devicePixelRatio || 1);
+        c.style.width = `${Math.round(w)}px`; c.style.height = `${Math.round(h)}px`;
+        if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+        this.studio.paintInto(c.getContext('2d'), c.width, c.height);
+        this.raf = requestAnimationFrame(loop);
+      };
+      cancelAnimationFrame(this.raf);
+      loop();
+    },
+    close() {
+      this.studio = null;
+      cancelAnimationFrame(this.raf);
+      const panel = document.getElementById('floatingPreview');
+      if (panel) panel.hidden = true;
+      document.querySelectorAll('[data-float]').forEach((b) => { b.classList.remove('on'); b.textContent = '👁 預覽影像'; });
+    },
+  };
+  window.DSFloating = DSFloating;
+  document.addEventListener('DOMContentLoaded', () => {
+    const close = document.getElementById('floatingClose');
+    if (close) close.addEventListener('click', () => DSFloating.close());
+  });
   window.DSStudio = { Studio, composeHud, flagImage, el, clean };
 })();

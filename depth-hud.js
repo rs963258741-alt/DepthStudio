@@ -135,10 +135,12 @@
         } : null;
         return { field: gauge.field, live };
       }
-      const spec = D.textSpec(id, data.maximumDepth, data.deviceName);
+      const spec = D.textSpec(id);
       if (!spec) return null;
       const text = spec.live && reading ? spec.live(reading) : spec.text;
-      const field = cache.get(`t|${id}|${text}|${unit}|${k}|${sk}`, () => H.renderText(text, H.LOOKS[spec.look], style, unit, k, spec.unit));
+      const field = cache.get(`t|${id}|${text}|${unit}|${k}|${sk}`, () => (spec.label
+        ? H.renderLabeledText(text, H.LOOKS[spec.look], spec.label, spec.labelFirst !== false, style, unit, k, spec.unit)
+        : H.renderText(text, H.LOOKS[spec.look], style, unit, k, spec.unit)));
       return { field };
     };
   }

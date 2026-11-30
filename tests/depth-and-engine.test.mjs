@@ -30,6 +30,50 @@ test('export size follows the source quality and the chosen shape', () => {
   assert.equal(H.aspectRatio('original', null), 9 / 16);
 });
 
+test('snapping (1.7): fixed 6 px pull in every output shape', () => {
+  // 9:16 stage 405×720 px: 6 px = 1.48 % across, 0.83 % down.
+  assert.deepEqual(H.snapFixed(51.2, 30, 0, [], 405, 720), { x: 50, y: 30 });
+  assert.deepEqual(H.snapFixed(51.6, 30, 0, [], 405, 720), { x: 51.6, y: 30 });
+  assert.deepEqual(H.snapFixed(30, 50.7, 0, [], 405, 720), { x: 30, y: 50 });
+  assert.deepEqual(H.snapFixed(30, 51, 0, [], 405, 720), { x: 30, y: 51 });
+  // 16:9 stage 720×405: the same 6 px.
+  assert.deepEqual(H.snapFixed(50.7, 51.2, 0, [], 720, 405), { x: 50, y: 50 });
+  assert.deepEqual(H.snapFixed(61, 21.5, 0, [{ x: 62, y: 21 }], 405, 720), { x: 62, y: 21 });
+  assert.deepEqual(H.snapFixed(-3, 140, 0, [], 405, 720), { x: 1, y: 99 });
+});
+
+test('hit test: own frame first, then the nearest extra touch area', () => {
+  const boxes = [
+    { id: 'chart', cx: 100, cy: 100, angle: 0, k: 1, halfW: 80, halfH: 30, hitPad: 0 },
+    { id: 'a', cx: 100, cy: 60, angle: 0, k: 1, halfW: 20, halfH: 5, hitPad: 18 },
+    { id: 'b', cx: 100, cy: 40, angle: 0, k: 1, halfW: 20, halfH: 5, hitPad: 18 },
+  ];
+  assert.equal(H.hitTest(boxes, 100, 60), 'a');
+  assert.equal(H.hitTest(boxes, 100, 48), 'b');      // 3 px from b, 7 px from a
+  assert.equal(H.hitTest(boxes, 100, 52), 'a');
+  assert.equal(H.hitTest(boxes, 100, 100), 'chart');
+  assert.equal(H.hitTest(boxes, 300, 300), null);
+  assert.equal(H.hitTest([{ id: 'r', cx: 0, cy: 0, angle: Math.PI / 2, k: 2, halfW: 20, halfH: 5, hitPad: 0 }], 0, 35), 'r');
+});
+
+test('output frame rate (ExportFrameRate, 1.6): keep the source rate up to 120, 60 for 4K', () => {
+  const F = H.ExportFrameRate;
+  assert.equal(F.label(F.snap(59.93)), '59.94 FPS');
+  assert.equal(F.label(F.snap(60.02)), '60 FPS');
+  assert.equal(F.label(F.snap(29.97)), '29.97 FPS');
+  assert.equal(F.snap(43.1), 43.1);
+  assert.deepEqual(F.plan(60, 1920, 1080), { source: 60, target: 60, reduced: false, reason: null, preferHEVC: false });
+  assert.equal(F.plan(60, 3840, 2160).preferHEVC, true);
+  assert.equal(F.plan(30, 3840, 2160).preferHEVC, false);
+  assert.equal(F.plan(120, 1280, 720).target, 120);
+  assert.equal(F.plan(120, 1920, 1080).preferHEVC, true);
+  const p = F.plan(120, 3840, 2160);
+  assert.equal(p.target, 60);
+  assert.equal(p.reduced, true);
+  assert.equal(p.reason, '3840×2160 的輸出最高 60 FPS');
+  assert.equal(F.plan(240, 1280, 720).target, 120);
+});
+
 test('snapping: stage centre first, then other fields; 1–99 %', () => {
   assert.deepEqual(H.snap(49, 30, 0, [{ x: 48.5, y: 70 }]), { x: 50, y: 30 });
   assert.deepEqual(H.snap(30, 51, -10, []), { x: 30, y: 51 });       // shown at 41 %: not centred
@@ -116,17 +160,50 @@ test('presets 1 and 2, restore default positions', () => {
   assert.equal(merged.country, 'chinesetaipei');
 });
 
-test('depth fields: 15 items with the gauge, unit merged into the value', () => {
-  assert.equal(D.HUD_ITEMS.length, 15);
-  assert.ok(D.HUD_ITEMS.some((i) => i.id === 'depthGauge'));
-  assert.ok(!D.HUD_ITEMS.some((i) => i.id === 'depthUnit'));
-  assert.deepEqual(D.HUD_SCHEMA.positions.depthGauge, { x: 86, y: 46 });
-  const spec = D.textSpec('depthValue', 11.9, 'ATMOS');
-  assert.equal(spec.unit, 'M');
-  assert.equal(spec.live({ depthMeters: 9.04 }), '9.0');
-  assert.equal(D.textSpec('maxDepth', 11.9).text, 'MAX 11.9 M');
-  assert.equal(D.textSpec('footerBrand', 0, 'atmos mission 2').text, 'ATMOS MISSION 2');
+test('depth fields (app 1.7): 7 items, values and labels in one block', () => {
+  assert.deepEqual(D.HUD_ITEMS.map((i) => i.id), ['identityGroup', 'depthValue', 'elapsedValue', 'tempValue', 'speedValue', 'profileBlock', 'depthGauge']);
+  assert.deepEqual(D.HUD_SCHEMA.positions.elapsedValue, { x: 55, y: 18 });
+  assert.deepEqual(D.HUD_SCHEMA.positions.speedValue, { x: 82, y: 74 });
+  assert.ok(Object.values(D.HUD_SCHEMA.visibility).every(Boolean));
+  assert.equal(D.textSpec('depthValue').unit, 'M');
+  assert.equal(D.textSpec('depthValue').live({ depthMeters: 9.04 }), '9.0');
+  assert.equal(D.textSpec('elapsedValue').label, 'DIVE TIME');
+  assert.equal(D.textSpec('tempValue').label, 'WATER TEMP');
+  assert.equal(D.textSpec('speedValue').label, 'DEPTH / SEC');
+  assert.equal(D.textSpec('speedValue').labelFirst, false);
   assert.equal(D.textSpec('tempValue').live({ temperatureCelsius: null }), '--');
+  assert.equal(D.textSpec('maxDepth'), null);
+  assert.equal(D.HUD_SCHEMA.originalColor('tempValue'), 'white');
+  // Old settings: removed fields are dropped.
+  store.clear();
+  const model = H.makeSettingsModel(D.HUD_SCHEMA);
+  const merged = model.merge({ positions: { hudBrand: { x: 1, y: 1 }, elapsedLabel: { x: 2, y: 2 } }, visibility: { maxDepth: true } });
+  assert.equal(merged.positions.hudBrand, undefined);
+  assert.equal(merged.visibility.maxDepth, undefined);
+});
+
+test('Garmin session split into single dives (DiveSessionSplitter, 1.7)', () => {
+  // Three dives (8 m, 23 m, 15 m) with surface intervals, 1 sample per second.
+  const samples = [];
+  let t = 0;
+  const dive = (max, len) => { for (let i = 0; i <= len; i++) samples.push({ t: t++, d: Math.sin(Math.PI * i / len) * max, temp: 28 }); };
+  const surface = (len) => { for (let i = 0; i < len; i++) samples.push({ t: t++, d: 0.1, temp: 28 }); };
+  surface(5); dive(8, 30); surface(60); dive(23, 70); surface(60); dive(15, 50); surface(5);
+  samples.push({ t: t++, d: 0.9, temp: 28 }); samples.push({ t: t++, d: 0.2, temp: 28 }); // surface noise, not a dive
+  const record = { computerModel: 'Garmin', dateTime: '2026-11-20T10:00:00Z', samples };
+  const dives = D.Splitter.dives(record);
+  assert.equal(dives.length, 3);
+  assert.deepEqual(dives.map((d) => Math.round(d.record.maximumDepthMeters)), [8, 23, 15]);
+  assert.equal(D.Splitter.defaultIndex(dives), 1);
+  const deepest = dives[1];
+  assert.equal(deepest.record.samples[0].t, 0);                    // rebased to the dive's own start
+  assert.ok(deepest.record.samples[0].d < 0.6 && deepest.record.samples.at(-1).d < 0.6); // surface before and after
+  assert.match(D.Splitter.title(deepest), /^第 2 潛・最大 23\.0 m・01:1\d$/);
+  assert.equal(deepest.record.dateTime, new Date(Date.parse('2026-11-20T10:00:00Z') + deepest.startOffset * 1000).toISOString());
+  // A single dive (ATMOS) is used as it is.
+  assert.deepEqual(D.Splitter.dives(D.demoRecord()), []);
+  const lm = D.landmarks(deepest.record.samples);
+  assert.ok(lm.descentStartTime !== null && lm.surfaceTime !== null);
 });
 
 test('interpolation is null outside the recorded dive (DiveDataInterpolator)', () => {
