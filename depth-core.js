@@ -56,7 +56,7 @@
   /** Text of each depth HUD field: placeholder, look, live text, unit, and (1.7) its label. */
   function textSpec(id) {
     switch (id) {
-      case 'depthValue': return { text: '--.-', look: 'depthValue', live: (r) => fixed(r.depthMeters, 1), unit: 'M' };
+      case 'depthValue': return { text: '--.-', look: 'depthValue', live: (r) => fixed(r.depthMeters, 1), unit: 'M', label: 'DEPTH', labelFirst: true };
       case 'elapsedValue': return { text: '--:--', look: 'value', live: (r) => timeLabel(r.elapsedSeconds), label: 'DIVE TIME', labelFirst: true };
       case 'tempValue': return { text: '--', look: 'value', live: (r) => (r.temperatureCelsius === null || r.temperatureCelsius === undefined || !Number.isFinite(r.temperatureCelsius) ? '--' : fixed(r.temperatureCelsius, 1) + '°'), label: 'WATER TEMP', labelFirst: true };
       case 'speedValue': return { text: '0.0 m/s', look: 'speed', live: (r) => fixed(r.verticalSpeed ?? 0, 1) + ' m/s', label: 'DEPTH / SEC', labelFirst: false };
