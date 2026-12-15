@@ -34,18 +34,28 @@
     return { field, g, curveColor, glow };
   }
 
-  /** Static part of the 垂直深度指示計 (everything but the moving current-depth badge). */
-  function gaugeField(maximumDepth, unit, k, style) {
-    const g = new D.DepthGaugeGeometry(unit, maximumDepth);
+  /**
+   * Static part of the 垂直深度指示計 (everything but the moving current-depth badge). 1.8: mirrored;
+   * 1.8.1: 「宣告 X m」 and the yellow Early Turn mark (passed only while it shows).
+   */
+  function gaugeField(maximumDepth, unit, k, style, options) {
+    const g = new D.DepthGaugeGeometry(unit, maximumDepth, options);
     const GC = D.GAUGE_COLORS;
     const acc = (c) => H.css(H.accent(style, c));
+    const align = g.mirrored ? 'right' : 'left';
     const field = H.renderGraphic(g.size.width, g.size.height, k, unit, style, null, (ctx) => {
       roundRect(ctx, g.panel.x, g.panel.y, g.panel.w, g.panel.h, g.panelCorner);
       ctx.fillStyle = acc(GC.panelFill); ctx.fill();
       ctx.lineWidth = g.panelBorderWidth; ctx.strokeStyle = acc(GC.panelBorder); ctx.stroke();
       ctx.font = H.font(800, g.titleFontSize, 'standard'); ctx.fillStyle = H.css(H.styleText(style, GC.title));
       ctx.textBaseline = 'middle';
-      H.fillTracked(ctx, 'METERS', g.titleX, g.titleCenterY, g.titleTracking);
+      if (g.mirrored) {
+        // Right-aligned: start where the tracked text ends at titleX.
+        const width = H.textWidth('METERS', ctx.font, g.titleTracking) - g.titleTracking;
+        H.fillTracked(ctx, 'METERS', g.titleX - width, g.titleCenterY, g.titleTracking);
+      } else {
+        H.fillTracked(ctx, 'METERS', g.titleX, g.titleCenterY, g.titleTracking);
+      }
       const grad = ctx.createLinearGradient(0, g.bar.y, 0, g.bar.y + g.bar.h);
       for (const [at, c] of GC.barStops) grad.addColorStop(at, acc(c));
       roundRect(ctx, g.bar.x, g.bar.y, g.bar.w, g.bar.h, g.barCorner);
@@ -60,8 +70,47 @@
       ctx.stroke();
       const lf = H.font(700, g.labelFontSize, 'condensed');
       const shift = capShift(lf);
-      ctx.font = lf; ctx.fillStyle = H.css(H.styleText(style, GC.label)); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-      for (const d of g.majorDepths) ctx.fillText(String(Math.round(d)), g.labelX, g.y(d) + shift);
+      ctx.font = lf; ctx.fillStyle = H.css(H.styleText(style, GC.label)); ctx.textAlign = align; ctx.textBaseline = 'alphabetic';
+      const hidden = g.hiddenLabelDepth;
+      for (const d of g.majorDepths) {
+        if (hidden !== null && Math.abs(d - hidden) < 1e-9) continue;
+        ctx.fillText(String(Math.round(d)), g.labelX, g.y(d) + shift);
+      }
+      const segment = (pts, color, width) => {
+        ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'butt';
+        ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.stroke();
+      };
+      // 「宣告 X m」 (1.8.1): a teal line across the bar and the text in the label column.
+      if (g.declared !== null) {
+        const teal = acc(GC.declared);
+        segment(g.declaredLine(g.declared), teal, g.d(2.4));
+        const leader = g.declaredLeader(g.declared);
+        if (leader) segment(leader, teal, g.d(2.4));
+        const box = g.declaredTextBox(g.declaredTextCenterY(g.declared));
+        const text = '宣告 ' + D.depthText(g.declared);
+        let size = g.d(13);
+        ctx.font = H.font(800, size, 'standard');
+        const room = box.right - box.left - g.d(1), measured = ctx.measureText(text).width;
+        if (measured > room && measured > 0) { size = Math.max(g.d(8), size * room / measured); ctx.font = H.font(800, size, 'standard'); }
+        ctx.fillStyle = teal; ctx.textAlign = align; ctx.textBaseline = 'alphabetic';
+        ctx.fillText(text, g.mirrored ? box.right : box.left, (box.top + box.bottom) / 2 + capShift(ctx.font));
+      }
+      // Early Turn (under the badges): a yellow line and a tag pointing at it.
+      if (g.earlyTurn !== null) {
+        const yellow = acc(GC.earlyTurnFill);
+        segment(g.earlyTurnLine(g.earlyTurn), yellow, g.d(2));
+        const leader = g.earlyTurnLeader(g.earlyTurn);
+        if (leader) segment(leader, yellow, g.d(2));
+        const tagY = g.earlyTurnTagCenterY(g.earlyTurn);
+        badgePath(ctx, g, tagY);
+        ctx.fillStyle = yellow; ctx.fill();
+        ctx.lineWidth = g.badgeStrokeWidth; ctx.strokeStyle = acc(GC.earlyTurnStroke); ctx.stroke();
+        ctx.fillStyle = acc(GC.earlyTurnText); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+        ctx.font = H.font(700, g.d(11), 'condensed');
+        ctx.fillText('Early Turn', g.badgeTextX, tagY - g.d(6.5) + capShift(ctx.font));
+        ctx.font = H.font(700, g.d(16), 'condensed');
+        ctx.fillText(D.depthText(g.earlyTurn), g.badgeTextX, tagY + g.d(6.5) + capShift(ctx.font));
+      }
       badge(ctx, g, g.maximumText, g.y(g.maximumDepth), GC.maximumFill, GC.maximumStroke, style);
     });
     return { field, g };
@@ -72,26 +121,29 @@
     if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
     else { ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
   }
-  /** Badge with a point on the right, its tip just over the bar's left edge. */
-  function badge(ctx, g, text, centerY, fill, stroke, style) {
-    const h = g.badgeHeight, body = g.badgeBodyWidth, r = Math.min(g.badgeCorner, h / 2);
-    const x0 = g.badgeTipX - g.badgeWidth, y0 = centerY - h / 2;
-    ctx.save();
-    ctx.translate(x0, y0);
+  /** The badge outline, its point towards the bar (right; mirrored, left), centred on `centerY`. */
+  function badgePath(ctx, g, centerY) {
+    const h = g.badgeHeight, body = g.badgeBodyWidth, r = Math.min(g.badgeCorner, h / 2), top = centerY - h / 2;
+    const x = (v) => g.badgeX(v);
     ctx.beginPath();
-    ctx.moveTo(r, 0); ctx.lineTo(body, 0); ctx.lineTo(body + g.badgeTipLength, h / 2); ctx.lineTo(body, h); ctx.lineTo(r, h);
-    ctx.arcTo(0, h, 0, h - r, r); ctx.lineTo(0, r); ctx.arcTo(0, 0, r, 0, r); ctx.closePath();
+    ctx.moveTo(x(r), top); ctx.lineTo(x(body), top); ctx.lineTo(x(body + g.badgeTipLength), top + h / 2); ctx.lineTo(x(body), top + h); ctx.lineTo(x(r), top + h);
+    ctx.quadraticCurveTo(x(0), top + h, x(0), top + h - r); ctx.lineTo(x(0), top + r); ctx.quadraticCurveTo(x(0), top, x(r), top); ctx.closePath();
+  }
+  function badge(ctx, g, text, centerY, fill, stroke, style) {
+    ctx.save();
+    badgePath(ctx, g, centerY);
     ctx.fillStyle = H.css(H.accent(style, fill)); ctx.fill();
     ctx.lineWidth = g.badgeStrokeWidth; ctx.strokeStyle = H.css(H.accent(style, stroke)); ctx.stroke();
     const f = H.font(700, g.badgeFontSize, 'condensed');
     ctx.font = f; ctx.fillStyle = H.css(H.accent(style, D.GAUGE_COLORS.badgeText)); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
-    ctx.fillText(text, body / 2 + g.d(1), h / 2 + capShift(f));
+    ctx.fillText(text, g.badgeTextX, centerY + capShift(f));
     ctx.restore();
   }
 
   /**
    * Field renderer for one frame. `data`: { samples (sorted), maximumDepth, deviceName,
-   * reading (or null), cache, flag }.
+   * reading (or null), cache, flag, plan (1.8.1 宣告深度／Early Turn), hiddenIds (1.8: fields
+   * without a source, e.g. water temperature of the manual nodes) }.
    */
   function makeRenderer(settings, data) {
     const cache = data.cache;
@@ -99,6 +151,7 @@
     return (id, unit, k, style, W, Hh) => {
       const sk = styleKey(style);
       const reading = data.reading;
+      if (data.hiddenIds && data.hiddenIds.has(id)) return null;
       if (D.LIVE_IDS.has(id) && !reading) return null;
       if (id === 'identityGroup') {
         const field = cache.get(`id|${settings.displayName}|${settings.divingType}|${settings.country}|${settings.identityScale}|${unit}|${k}|${sk}|${!!data.flag}`,
@@ -125,7 +178,13 @@
         return { field: chart.field, live };
       }
       if (id === 'depthGauge') {
-        const gauge = cache.get(`gauge|${gaugeMax}|${unit}|${k}|${sk}`, () => gaugeField(gaugeMax, unit, k, style));
+        const plan = data.plan || D.NO_PLAN;
+        const options = {
+          mirrored: !!settings.gaugeMirrored, declaredDepth: plan.declaredDepth,
+          earlyTurnDepth: D.showsTurn(plan, reading) ? plan.turnDepth : null,
+        };
+        const gauge = cache.get(`gauge|${gaugeMax}|${unit}|${k}|${sk}|${options.mirrored}|${options.declaredDepth}|${options.earlyTurnDepth}`,
+          () => gaugeField(gaugeMax, unit, k, style, options));
         const live = reading ? (ctx) => {
           const ds = H.dropShadowSpec(style, H.pointOf(unit));
           ctx.save();

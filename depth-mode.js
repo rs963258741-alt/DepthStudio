@@ -34,6 +34,12 @@
   let selectedDive = 0;
   let logFileName = 'V8.18 示範資料';
   const sync = new D.SyncState();
+  // 1.8: 02 data source; the manual nodes and the watch log's 宣告深度／Early Turn (1.8.1).
+  let dataSource = 'watch';
+  let manualNodes = new D.ManualNodes();
+  const watchTurn = { declaredText: '', earlyTurnText: '' };
+  let manualCache = { key: null, profile: null, interpolator: null };
+  let planCache = { key: null, plan: D.NO_PLAN };
   let errorMessage = null;
   let statusMessage = '已載入示範潛水資料。請匯入影片及你的 FIT／UDDF 紀錄。';
   let syncMessage = null, syncMessageError = false;
@@ -47,6 +53,34 @@
   const maximumDepth = () => (Number.isFinite(record.maximumDepthMeters) ? record.maximumDepthMeters : Math.max(...samples.map((s) => s.d), 10));
   const deviceName = () => record.computerModel || 'DEPTH STUDIO';
 
+  /** The manual nodes' worked-out dive (null while incomplete or invalid, or in 手錶數據). */
+  function manualProfile() {
+    if (dataSource !== 'manual') return null;
+    const duration = videoDuration();
+    const key = JSON.stringify([manualNodes.maximumDepth, manualNodes.start, manualNodes.bottom, manualNodes.surface, duration]);
+    if (manualCache.key !== key) {
+      const profile = manualNodes.profile(duration);
+      manualCache = { key, profile, interpolator: profile ? new D.Interpolator(profile.record.samples) : null };
+    }
+    return manualCache.profile;
+  }
+  /** What the HUD, chart, gauge and export show (1.8): the watch log, or the manual nodes' dive. */
+  function hudSource() {
+    if (dataSource === 'manual') {
+      const profile = manualProfile();
+      const pk = `m|${manualCache.key}|${manualNodes.declaredText}`;
+      if (planCache.key !== pk) planCache = { key: pk, plan: D.manualPlan(manualNodes.declaredText, profile) };
+      return {
+        samples: profile ? manualCache.interpolator.samples : [], interpolator: manualCache.interpolator, delay: profile ? profile.delay : 0,
+        maximumDepth: profile ? profile.maximumDepth : 10, samplesKey: `manual|${manualCache.key}`, plan: planCache.plan,
+        hiddenIds: new Set(['tempValue']), deviceName: '手動節點（推算）',
+      };
+    }
+    const pk = `w|${samplesKey}|${watchTurn.declaredText}|${watchTurn.earlyTurnText}`;
+    if (planCache.key !== pk) planCache = { key: pk, plan: D.watchPlan(watchTurn.declaredText, watchTurn.earlyTurnText, samples) };
+    return { samples, interpolator, delay: sync.delay, maximumDepth: maximumDepth(), samplesKey, plan: planCache.plan, hiddenIds: null, deviceName: deviceName() };
+  }
+
   const studio = new Studio({
     prefix: 'depth', model, settings: initialSettings(), initialSelected: 'depthValue',
     emptyTitle: '匯入潛水影片以開始預覽',
@@ -59,12 +93,14 @@
     onVideoReady: () => { renderSync(); renderAll(); },
     onVideoError: () => { errorMessage = '此瀏覽器無法播放這個影片檔，請改用 MP4（H.264／HEVC）或 MOV 影片。'; renderStatus(); },
     previewRenderer: (st) => {
-      const reading = st.videoFile ? interpolator.reading(sync.watchTime(st.currentTime)) : interpolator.reading(11.8);
+      const src = hudSource();
+      const reading = !src.interpolator ? null : (st.videoFile ? src.interpolator.reading(st.currentTime - src.delay) : src.interpolator.reading(11.8));
       return window.DepthHud.makeRenderer(st.settings, {
-        samples, samplesKey, maximumDepth: maximumDepth(), deviceName: deviceName(), reading, cache: fieldCache,
-        flag: flagImage(st.settings.country, () => st.requestDraw()),
+        samples: src.samples, samplesKey: src.samplesKey, maximumDepth: src.maximumDepth, deviceName: src.deviceName, reading, cache: fieldCache,
+        flag: flagImage(st.settings.country, () => st.requestDraw()), plan: src.plan, hiddenIds: src.hiddenIds,
       });
     },
+    onRefresh: () => renderGaugeOptions(),
     exportJob: () => exportJob(),
     afterExport: () => renderAll(),
   });
@@ -93,11 +129,17 @@
       el('p', { class: 'sub help', text: '支援 ATMOS UDDF，以及 Garmin Dive／Garmin Connect 匯出的潛水 FIT；一個 FIT 含多次下潛時會自動分潛，可在 02 選擇。' }));
     // 02
     const p2 = panel('02 / 潛水紀錄摘要與時間同步', '選擇同步模式，一邊看影片一邊擷取時間點。', 'depthSyncPanel');
-    p2.body.append(el('details', { class: 'summary-details', id: 'depthSummary' }, el('summary', { id: 'depthSummaryLine' }), el('div', { id: 'depthSummaryBody' })),
-      el('div', { id: 'depthSyncBody' }));
+    p2.body.append(el('div', { id: 'depthSourcePicker' }), buildManualPanel(),
+      el('details', { class: 'summary-details', id: 'depthSummary' }, el('summary', { id: 'depthSummaryLine' }), el('div', { id: 'depthSummaryBody' })),
+      buildTurnFields(), el('div', { id: 'depthSyncBody' }));
     // 03–06
     const p3 = panel('03 / HUD 外觀與自由排版', '每個欄位可獨立移動、縮放與旋轉。', 'depthAppearancePanel');
     studio.buildAppearance(p3.body);
+    // 1.8 「左右鏡像」 of the depth gauge (shown while it is the selected item).
+    const mirror = el('input', { type: 'checkbox', id: 'depthGaugeMirror', onchange: (e) => studio.setSetting('gaugeMirrored', e.target.checked) });
+    const options = el('label', { class: 'toggle-row gauge-options', id: 'depthGaugeOptions', hidden: true }, mirror, el('span', { text: '⇋ 左右鏡像（垂直深度指示計）' }));
+    const itemField = p3.body.querySelector('#depthItemSelect');
+    if (itemField && itemField.closest('.field')) itemField.closest('.field').after(options); else p3.body.prepend(options);
     const p4 = panel('04 / HUD 資訊顯示與隱藏', '單獨隱藏不會影響其他資訊欄位。', 'depthVisibilityPanel');
     studio.buildVisibility(p4.body);
     const p5 = panel('05 / 姓名與國家旗幟', '支援七個國家／地區及六種潛水種類。', 'depthIdentityPanel');
@@ -127,6 +169,7 @@
         value('最大深度', Number.isFinite(record.maximumDepthMeters) ? `${P.formatFixed(record.maximumDepthMeters, 1)} m` : '—'),
         value('平均深度', Number.isFinite(record.averageDepthMeters) ? `${P.formatFixed(record.averageDepthMeters, 1)} m` : '—'),
         value('紀錄時間', Number.isFinite(record.durationSeconds) ? D.timeLabel(record.durationSeconds) : '—')),
+      averagesRow(D.logAverageSpeeds(lm), false),
       record.computerModel ? el('p', { class: 'sub tight', text: `裝置：${record.computerModel}` }) : null,
       record.serialNumber ? el('p', { class: 'sub tight', text: `序號：${record.serialNumber}` }) : null,
       record.dateTime ? el('p', { class: 'sub tight', text: `紀錄時間：${record.dateTime}` }) : null,
@@ -493,6 +536,7 @@
     samplesKey = `${fileName}|${samples.length}|${Date.now()}`;
     logFileName = fileName;
     sync.reset();
+    resetTurn();
     fieldCache.clear();
   }
   async function importLog(file) {
@@ -537,7 +581,7 @@
       const t = Number(textOf(wp, 'divetime')), d = Number(textOf(wp, 'depth'));
       if (!Number.isFinite(t) || !Number.isFinite(d) || d < 0 || textOf(wp, 'divetime') === null || textOf(wp, 'depth') === null) continue;
       const k = Number(textOf(wp, 'temperature'));
-      points.push({ t, d, temp: Number.isFinite(k) && k >= 200 && k <= 350 ? k - 273.15 : null });
+      points.push({ t, d, temp: textOf(wp, 'temperature') === null ? null : D.waterCelsius(k, 'K') }); // 1.8: Kelvin, −10…60 °C
     }
     points.sort((a, b) => a.t - b.t);
     const unique = [];
@@ -565,14 +609,144 @@
     renderAll();
   }
 
+  /* ---------- 1.8: data source, manual nodes, 宣告深度／Early Turn, average speeds ---------- */
+  function averagesRow(speeds, estimated) {
+    const value = (t, v) => el('div', { class: 'stat' }, el('strong', { text: D.averageSpeedText(v) }), el('span', { text: estimated ? `${t}（推算）` : t }));
+    return el('div', { class: 'stats averages' }, value('下潛平均速率', speeds.descent), value('上升平均速率', speeds.ascent), value('整體平均速率', speeds.overall));
+  }
+  function refreshHud() {
+    fieldCache.clear();
+    studio.exportBtn.disabled = !studio.videoFile || hudSource().samples.length < 2 || window.DSExport.isBusy();
+    studio.requestDraw();
+  }
+  /** 手錶數據 / 手動節點（無需手錶）: entering the manual nodes always asks first. */
+  function renderSource() {
+    const host = $('depthSourcePicker');
+    if (!host) return;
+    host.replaceChildren(el('div', { class: 'seg source-seg', role: 'group', 'aria-label': '資料來源' },
+      ...D.DATA_SOURCES.map((src) => el('button', { type: 'button', class: dataSource === src.id ? 'on' : '', id: `depthSource-${src.id}`, onclick: () => setSource(src.id) }, src.title))));
+    const manual = dataSource === 'manual';
+    $('depthManual').hidden = !manual;
+    $('depthSummary').hidden = manual;
+    $('depthTurn').hidden = manual;
+    $('depthSyncBody').hidden = manual;
+    if (manual) renderManualDynamic(); else renderTurnMessages();
+  }
+  function setSource(id) {
+    if (id === dataSource) return;
+    if (id === 'manual' && !window.confirm(`手動節點（無需手錶）\n\n${D.MANUAL_REMINDER}`)) return;
+    dataSource = id;
+    renderSource();
+    refreshHud();
+  }
+  function depthInput(id, placeholder, value, oninput) {
+    return el('input', { id, type: 'text', inputmode: 'decimal', class: 'depth-input', placeholder, value, oninput });
+  }
+  /** Optional depth field with its own error line (iOS OptionalDepthField). */
+  function optionalDepthField(id, title, get, set) {
+    const error = el('p', { class: 'warn-text', id: `${id}Error`, hidden: true, text: '請輸入大於 0 的數字（公尺，可含小數）；這一欄目前不套用。' });
+    const input = depthInput(id, '選填', get(), (e) => { set(e.target.value); error.hidden = D.depthEntry(e.target.value).kind !== 'invalid'; });
+    const clear = el('button', { type: 'button', class: 'mini', onclick: () => { input.value = ''; set(''); error.hidden = true; } }, '清除');
+    return el('div', { class: 'depth-field' }, el('div', { class: 'row' }, el('b', { text: title }), input, el('span', { class: 'sub', text: 'm' }), clear), error);
+  }
+  function buildTurnFields() {
+    const host = el('div', { class: 'turn-fields', id: 'depthTurn' }, el('h3', { text: '宣告深度與 Early Turn' }),
+      optionalDepthField('depthDeclared', '宣告深度', () => watchTurn.declaredText, (v) => { watchTurn.declaredText = v; renderTurnMessages(); refreshHud(); }),
+      optionalDepthField('depthEarlyTurn', 'Early Turn 深度', () => watchTurn.earlyTurnText, (v) => { watchTurn.earlyTurnText = v; renderTurnMessages(); refreshHud(); }),
+      el('div', { id: 'depthTurnMessages' }),
+      el('p', { class: 'sub help', text: '宣告深度是本次目標，會標在垂直深度指示計上；手錶下潛到 Early Turn 深度時出現黃色標記並保留到潛水結束。不會改變實際最大深度、曲線或平均速率。' }));
+    return host;
+  }
+  function renderTurnMessages() {
+    const host = $('depthTurnMessages');
+    if (!host || dataSource !== 'watch') return;
+    host.replaceChildren(...hudSource().plan.messages.map((m) => el('p', { class: 'warn-text', text: m })));
+  }
+  function resetTurn() {
+    watchTurn.declaredText = ''; watchTurn.earlyTurnText = '';
+    for (const id of ['depthDeclared', 'depthEarlyTurn']) { const i = $(id); if (i) i.value = ''; const e = $(`${id}Error`); if (e) e.hidden = true; }
+  }
+  function buildManualPanel() {
+    const host = el('div', { class: 'manual-panel', id: 'depthManual', hidden: true },
+      el('div', { class: 'row' }, el('h3', { text: '手動節點摘要' }), el('span', { class: 'estimate-badge', text: '推算' })),
+      el('p', { class: 'sub help', text: 'HUD 的深度與速率依你輸入的最大深度和三個時間推算，不是手錶實測；水溫沒有來源，不會顯示。' }),
+      el('div', { class: 'depth-field' }, el('div', { class: 'row' }, el('b', { text: '實際最大深度' }),
+        depthInput('depthManualMax', '例如 30', '', (e) => {
+          const t = String(e.target.value).normalize('NFKC').trim().replace(/,/g, '.');
+          manualNodes = manualNodes.copy({ maximumDepth: t === '' ? null : (/^\d*\.?\d+$|^\d+\.$/.test(t) ? Number(t) : NaN) });
+          renderManualDynamic(); refreshHud();
+        }), el('span', { class: 'sub', text: 'm' }))),
+      optionalDepthField('depthManualDeclared', '宣告深度', () => manualNodes.declaredText, (v) => { manualNodes = manualNodes.copy({ declaredText: v }); renderManualDynamic(); refreshHud(); }),
+      el('div', { id: 'depthManualDynamic' }));
+    return host;
+  }
+  function setManualTime(field, value) {
+    manualNodes = manualNodes.copy({ [field]: value === null ? null : Math.round(value * 1000) / 1000 });
+    renderManualDynamic(); refreshHud();
+  }
+  async function enterManualTime(field) {
+    const title = D.MANUAL_FIELDS[field];
+    const duration = videoDuration();
+    const hint = `「${title}」：格式為 分:秒 或 分:秒.小數（例如 00:30.5），也可以直接輸入秒數。` + (duration ? `影片長度 ${P.PoolFormat.preciseClock(duration)}。` : '');
+    const current = manualNodes.time(field);
+    const text = await window.DSDialog.askTime('輸入影片時間', hint, current === null ? '' : P.PoolFormat.preciseClock(current), '例如 00:30.5');
+    if (text === null) return;
+    const seconds = P.PoolFormat.parseTime(text, duration);
+    if (seconds === null) { manualError = `無法辨識時間「${text}」，請輸入例如 00:30.5（分:秒.小數）或 30.5（秒）。`; renderManualDynamic(); return; }
+    manualError = null;
+    setManualTime(field, seconds);
+  }
+  let manualError = null;
+  function renderManualDynamic() {
+    const host = $('depthManualDynamic');
+    if (!host || dataSource !== 'manual') return;
+    const duration = videoDuration();
+    const problems = manualNodes.problems(duration);
+    const profile = manualProfile();
+    const plan = hudSource().plan;
+    const maxOk = Number.isFinite(manualNodes.maximumDepth) && manualNodes.maximumDepth > 0;
+    const rows = ['start', 'bottom', 'surface'].map((field) => {
+      const time = manualNodes.time(field), title = D.MANUAL_FIELDS[field];
+      const depth = maxOk ? (field === 'bottom' ? `${D.depthString(manualNodes.maximumDepth)} m` : '0 m') : '—';
+      const since = time !== null && manualNodes.start !== null && time >= manualNodes.start ? `${D.secondsString(time - manualNodes.start)} 秒` : '—';
+      const bad = problems.some((p) => p.field === field);
+      const nudge = (delta, label) => el('button', { type: 'button', class: 'mini', disabled: time === null, onclick: () => setManualTime(field, Math.max(0, time + delta)) }, label);
+      return el('div', { class: 'anchor-row', 'data-manual': field },
+        el('div', { class: 'anchor-title' }, el('b', { text: title }), el('span', { class: 'sub', text: `${depth}・自下潛 ${since}` })),
+        el('div', { class: 'ops' },
+          el('button', { type: 'button', class: 'time' + (time === null ? ' unset' : '') + (bad ? ' bad' : ''), 'aria-label': `跳到「${title}」的時間`, disabled: time === null || !studio.videoFile,
+            onclick: () => { studio.pause(); studio.seekTo(time); } }, time === null ? '未標記' : P.PoolFormat.preciseClock(time)),
+          el('button', { type: 'button', class: 'mark', disabled: !studio.videoFile, onclick: () => { studio.pause(); manualError = null; setManualTime(field, studio.preciseTime()); } }, '標記'),
+          el('button', { type: 'button', class: 'mini', onclick: () => enterManualTime(field) }, '輸入時間…'),
+          nudge(-1, '−1 秒'), nudge(-0.1, '−0.1 秒'), nudge(0.1, '+0.1 秒'), nudge(1, '+1 秒'),
+          time !== null ? el('button', { type: 'button', class: 'mini danger', onclick: () => setManualTime(field, null) }, '重設此點') : null));
+    });
+    host.replaceChildren(...window.DSStudio.clean(
+      ...plan.messages.map((m) => el('p', { class: plan.turnDepth !== null ? 'turn-text' : 'sub', text: m })),
+      ...rows,
+      ...problems.map((p) => el('p', { class: 'warn-text', text: `⚠︎ ${p.message}` })),
+      manualError ? el('p', { class: 'warn-text', text: manualError }) : null,
+      averagesRow(profile ? profile.averageSpeeds : D.averageSpeeds(null, null, null, null), true)));
+  }
+  function renderGaugeOptions() {
+    const options = $('depthGaugeOptions');
+    if (!options) return;
+    options.hidden = studio.selected !== 'depthGauge';
+    $('depthGaugeMirror').checked = !!studio.settings.gaugeMirrored;
+  }
+
   /* ---------- export ---------- */
   function exportJob() {
-    if (samples.length < 2) { errorMessage = '手錶數據不足或時間戳重複，無法建立 HUD。'; renderStatus(); return null; }
+    const src = hudSource();
+    if (src.samples.length < 2) {
+      errorMessage = dataSource === 'manual' ? '手動節點尚未完成或有錯誤，請先在 02 修正。' : '手錶數據不足或時間戳重複，無法建立 HUD。';
+      renderStatus(); return null;
+    }
     const snapshot = JSON.parse(JSON.stringify(studio.settings));
-    const delay = sync.delay;
+    const { samples, interpolator, delay, plan, hiddenIds } = src;
     // Export fields are drawn at the output size (up to 4K): keep them within 40 MP and free them after the export.
     const exportCache = new H.FieldCache(200, 40e6);
-    const maxD = maximumDepth();
+    const maxD = src.maximumDepth;
     const flag = flagImage(snapshot.country);
     errorMessage = null;
     renderStatus();
@@ -592,7 +766,7 @@
           const exact = interpolator.reading(time - delay);
           reading = textReading && exact ? { ...textReading, markerSeconds: exact.elapsedSeconds, markerDepth: exact.depthMeters } : (textReading || exact);
         }
-        const render = window.DepthHud.makeRenderer(snapshot, { samples, samplesKey, maximumDepth: maxD, deviceName: deviceName(), reading, cache: exportCache, flag });
+        const render = window.DepthHud.makeRenderer(snapshot, { samples, samplesKey: src.samplesKey, maximumDepth: maxD, deviceName: src.deviceName, reading, cache: exportCache, flag, plan, hiddenIds });
         ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
         window.DSStudio.composeHud(ctx, W, Hh, snapshot, model, render);
         ctx.restore();
@@ -603,9 +777,10 @@
   /* ---------- refresh ---------- */
   function renderAll() {
     renderSummary();
+    renderSource();
     renderSync();
     studio.refreshControls();
-    studio.exportBtn.disabled = !studio.videoFile || samples.length < 2 || window.DSExport.isBusy();
+    studio.exportBtn.disabled = !studio.videoFile || hudSource().samples.length < 2 || window.DSExport.isBusy();
     renderStatus();
     studio.requestDraw();
   }

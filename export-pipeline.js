@@ -9,6 +9,9 @@
  */
 'use strict';
 let exportBusy=false;
+/** 1.8.2 取消輸出: set while an export runs. */
+let cancelActiveExport=null;
+class ExportCancelled extends Error{constructor(){super('已取消輸出，沒有產生影片。可以重新輸出。');this.name='ExportCancelled';}}
 const MEDIABUNNY_URL='https://cdn.jsdelivr.net/npm/mediabunny@1.65.2/+esm';
 let mediabunnyModulePromise=null,activeExportUrl=null,lastExportFilename='DepthStudio_Export.mp4';
 async function retireLegacyDownloadWorker(){
@@ -207,7 +210,16 @@ async function exportVideo(job){
     lastProgress=next;ui.progress.value=next;ui.elapsed.textContent=DSHud.progressLabel(next/100,startedAt,now);
     if(message&&(force||now-lastUiAt>=350)){ui.status.textContent=message;currentPhase=message;lastUiAt=now;}
   };
-  const phase=(message,value)=>setProgress(value,message,true);
+  let cancelRequested=false;
+  const checkCancel=()=>{if(cancelRequested)throw new ExportCancelled();};
+  const phase=(message,value)=>{checkCancel();setProgress(value,message,true);};
+  cancelActiveExport=()=>{
+    if(cancelRequested||outputVerified)return;
+    cancelRequested=true;
+    if(ui.cancel){ui.cancel.disabled=true;ui.cancel.textContent='正在停止輸出…';}
+    if(conversion&&typeof conversion.cancel==='function')conversion.cancel().catch(()=>{});
+  };
+  if(ui.cancel){ui.cancel.hidden=false;ui.cancel.disabled=false;ui.cancel.textContent='取消輸出';ui.cancel.onclick=()=>cancelActiveExport&&cancelActiveExport();}
   ui.status.textContent='正在準備輸出…';
   heartbeat=setInterval(()=>{
     const elapsed=Math.floor((Date.now()-startedAt)/1000);
@@ -294,6 +306,7 @@ async function exportVideo(job){
     }};
     phase('正在建立編碼工作…',9);
     conversion=await Conversion.init(conversionOptions);
+    checkCancel();
     if(!conversion.isValid){const reasons=(conversion.discardedTracks||[]).map(x=>x.reason||x.track?.type||'不支援的軌道').join('、');throw new Error('來源影片無法安全轉換為 MP4。'+(reasons?'無法保留的軌道：'+reasons:'請確認影片編碼格式。'));}
     const audioDiscarded=audioTrack&&(conversion.discardedTracks||[]).some(x=>x===audioTrack||x.track===audioTrack||x.track?.id===audioTrack.id);
     if(audioTrack&&audioDiscarded)throw new Error('來源影片含有音訊，但目前裝置無法把音訊加入 MP4。');
@@ -305,7 +318,8 @@ async function exportVideo(job){
       if(srcStats.count>0){const pct=Math.min(1,processedFrames/srcStats.count);setProgress(10+pct*55,`逐影格合成中：${processedFrames.toLocaleString()}／${srcStats.count.toLocaleString()} 幀（${Math.round(pct*100)}%）`);}
     },750);
     phase('開始離線逐影格合成…',10);
-    await conversion.execute();
+    try{await conversion.execute();}catch(error){if(cancelRequested)throw new ExportCancelled();throw error;}
+    checkCancel();
     if(frameUiTimer){clearInterval(frameUiTimer);frameUiTimer=null;}
     phase('影格已完成，正在取得 MP4 檔案…',93);
 
@@ -329,6 +343,7 @@ async function exportVideo(job){
     const containerCheck=await validateMp4Container(blob);
     phase('正在檢查影片軌道、編碼與影格封包…',97);
     const verification=await verifyMp4Blob(MB,blob,srcStats,targetSize,sourceDuration,!!audioTrack);
+    checkCancel();
     // 影格率檢查（App 1.6）：低於預期 85% 視為失敗，不默默降到 30 FPS。
     if(verification.sampledFps&&verification.sampledFps<outFps*0.85)throw new Error(`輸出影格率約 ${verification.sampledFps.toFixed(2)} FPS，低於預期的 ${DSHud.ExportFrameRate.label(outFps)}。`);
     await attachExportDownload(blob,outputFileName,ui);
@@ -339,8 +354,18 @@ async function exportVideo(job){
     const fpsText=`${DSHud.ExportFrameRate.label(outFps)}・${codec==='hevc'?'HEVC':'H.264'}`+(verification.sampledFps?`（抽樣 ${verification.sampledFps.toFixed(2)} FPS）`:'');
     const moovText=containerCheck.moovAfterMdat?'moov 位於檔案尾端':'moov 位於媒體資料前';
     ui.info.textContent=`MP4 已通過結構與影片軌道檢查（${(blob.size/1024/1024).toFixed(1)} MB）。${verification.actualW} × ${verification.actualH}；${fpsText}；${durationText}；${moovText}；抽樣封包 ${verification.packetCount} 個。${verification.warnings.length?'提醒：'+verification.warnings.join('；'):'影片軌道與音訊軌道檢查通過。'} ${destination.mode==='opfs'?'檔案已分塊寫入網站私有儲存空間，下載連結直接讀取完成的檔案。':destination.mode==='direct-file'?'檔案已寫入選定位置。':'檔案由瀏覽器記憶體建立。'}`;
-    ui.status.textContent=`MP4 結構與影片軌道檢查通過：${outputFileName}。請按「下載輸出影片」另存新檔，原始影片不會被修改。`;
+    ui.status.textContent=`MP4 結構與影片軌道檢查通過：${outputFileName}。請按「下載輸出影片」另存新檔，原始影片不會被修改。影片已完成，可下載或另存。`;
+    ui.info.textContent+=` 耗時：MP4 完成 ${DSHud.durationText((Date.now()-startedAt)/1000)}。`;
   }catch(err){
+    if(cancelRequested||err instanceof ExportCancelled){
+      // 1.8.2: cancelled at any stage before the MP4 was done — nothing is kept.
+      ui.status.textContent='已取消輸出，沒有產生影片。可以重新輸出。';
+      ui.info.textContent='已取消輸出，沒有產生影片。可以重新輸出。';
+      ui.progress.value=0;
+      ui.download.style.display='none';ui.download.removeAttribute('href');ui.download.removeAttribute('download');
+      if(destination?.fileHandle&&destination.mode==='opfs'){try{await destination.fileHandle.remove();}catch(_){}}
+      blob=null;outputVerified=false;
+    }else{
     // If an error happened after the file was committed but before the normal hand-off,
     // try to recover the stored File and validate it before discarding anything.
     if(!blob&&destination?.fileHandle&&destination.mode==='opfs'){
@@ -368,11 +393,16 @@ async function exportVideo(job){
       ui.progress.value=0;
       ui.download.style.display='none';ui.download.removeAttribute('href');ui.download.removeAttribute('download');
       if(destination?.fileHandle&&destination.mode==='opfs'){try{await destination.fileHandle.remove();}catch(_){}}
+      ui.elapsed.dataset.failed='1';
+    }
     }
   }finally{
+    cancelActiveExport=null;
+    if(ui.cancel){ui.cancel.hidden=true;ui.cancel.onclick=null;}
     if(heartbeat)clearInterval(heartbeat);if(frameUiTimer)clearInterval(frameUiTimer);
     // 進度列不停在 97%：完成時顯示 100% 與用時，失敗時清除（App：輸出結束後改顯示結果）。
-    ui.elapsed.textContent=outputVerified?`輸出進度 100%，已完成（用時 ${DSHud.durationText((Date.now()-startedAt)/1000)}）。`:'';
+    ui.elapsed.textContent=outputVerified?`輸出進度 100%，已完成（用時 ${DSHud.durationText((Date.now()-startedAt)/1000)}）。`:(ui.elapsed.dataset.failed?'輸出中斷，請重新輸出。':'');
+    delete ui.elapsed.dataset.failed;
     if(!outputVerified)ui.progress.hidden=true;
     if(typeof job.dispose==='function'){try{job.dispose();}catch(_){}}
     exportBusy=false;ui.btn.disabled=false;
@@ -380,4 +410,4 @@ async function exportVideo(job){
 }
 
 
-window.DSExport={exportVideo,isBusy:()=>exportBusy,retireLegacyDownloadWorker};
+window.DSExport={exportVideo,isBusy:()=>exportBusy,cancel:()=>{if(cancelActiveExport)cancelActiveExport();},retireLegacyDownloadWorker};

@@ -1,6 +1,20 @@
-# Depth Studio Web V11.0
+# Depth Studio Web V11.1
 
-網站版與 iPhone App **1.7.0（build 1051，`DepthStudio-iOS` commit `a06ae8f`）** 功能相同。修改範圍只有本 repo（`DepthStudio`）；iOS 專案只作比對。
+網站版與 iPhone App **1.8.3（`DepthStudio-iOS` commit `fdabc81`）** 功能相同。修改範圍只有本 repo（`DepthStudio`）；iOS 專案只作比對。
+
+## V11.1 更新（同步 App 1.7.1–1.8.3）
+- **國家選項（1.7.1）**：移除「中華民國」；舊設定的 `roc` 自動改為中華台北。
+- **泳池累積距離（1.7.3）**：數值、單位「M」與「DISTANCE」標籤為同一區塊。
+- **深度變化速度（1.8）**：每個樣本的速度取前後兩段斜率（依間距加權），樣本之間線性內插；超過 10 秒的資料缺口不平滑。HUD 顯示無正負號、無條件捨去到 0.1 m/s。
+- **水溫單位（1.8）**：UDDF 的 Kelvin 換算為 °C，只接受 −10～60 °C。
+- **02 資料來源（1.8）**：「手錶數據／手動節點（無需手錶）」。手動節點輸入實際最大深度與三個時間（開始下潛、抵達最大深度、回到水面），HUD 深度與速率依此推算（摘要標示「推算」，水溫不顯示）。
+- **平均速率（1.8）**：下潛、上升、整體平均速率（手錶摘要與手動節點）。
+- **宣告深度與 Early Turn（1.8.1）**：02 的選填欄位；深度指示計顯示「宣告 X m」，手錶下潛到 Early Turn 深度時出現黃色標記並保留到潛水結束；手動節點在實際最大深度小於宣告深度時於最深節點顯示 Early Turn。
+- **深度指示計左右鏡像（1.8）**：03 選擇「垂直深度指示計」時出現開關。
+- **預覽影像（1.8）**：手機版浮動預覽有小／中／大三種尺寸，可拖曳移動，並有自己的播放鍵與時間軸。
+- **輸出（1.8.2）**：輸出中可「取消輸出」（不產生影片）；完成時顯示「耗時：MP4 完成 X 秒」。App 的背景輸出（iOS 26）網頁沒有對應功能，輸出期間請保持瀏覽器在前景。
+
+# 先前版本：Depth Studio Web V11.0
 
 ## V11.0 更新（同步 App 1.6／1.7）
 - **電腦版／手機版**：右上「版型」按鈕切換，標示目前版型；切換時模式、已匯入素材、播放位置、同步偏移與 HUD 狀態都保留。第一次開啟依視窗寬度選擇（< 820 px 為手機版），手動切換後記住偏好。手機版為直式單欄、按鈕與滑桿加大，並有浮動「預覽影像」。
@@ -46,7 +60,7 @@
 根目錄需包含：`index.html`、`flags.js`、`hud-engine.js`、`pool-timeline.js`、`depth-core.js`、`export-pipeline.js`、`studio-ui.js`、`depth-hud.js`、`pool-hud.js`、`pool-motion.js`、`depth-mode.js`、`pool-mode.js`、`fit-import.js`、`assets/jiaoliu-logo.webp`。
 
 ## 測試
-- 單元測試：`node --test tests/fit-import.test.mjs tests/pool-timeline.test.mjs tests/depth-and-engine.test.mjs`
+- 單元測試：`node --test tests/*.mjs`（含 1.8 的 `tests/version18.test.mjs`）
 - 完整功能測試（Playwright＋ffmpeg＋Pillow）：在根目錄執行 `python3 -m http.server 8765`，再執行 `MEDIABUNNY_FILE=<mediabunny.mjs 路徑> node tests/e2e-web.cjs 5`。
 
 ---
