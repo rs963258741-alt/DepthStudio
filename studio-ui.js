@@ -218,13 +218,14 @@
       const p = this.o.prefix;
       this.spec = el('div', { class: 'export-spec', id: `${p}ExportSpec` });
       this.exportBtn = el('button', { type: 'button', id: `${p}ExportBtn`, class: 'export-btn', disabled: true, onclick: () => this.startExport() }, '輸出影片（另存新檔）');
+      this.exportCancel = el('button', { type: 'button', id: `${p}ExportCancel`, class: 'secondary danger-outline', hidden: true }, '取消輸出');
       this.exportProgress = el('progress', { id: `${p}ExportProgress`, max: '100', value: '0', hidden: true, class: 'export-progress' });
       this.exportElapsed = el('div', { class: 'export-note', id: `${p}ExportElapsed`, 'aria-live': 'polite' });
       this.exportDownload = el('a', { id: `${p}ExportDownload`, role: 'button', class: 'download-link', style: 'display:none' }, '下載輸出影片');
       this.exportInfo = el('div', { class: 'export-note help', id: `${p}ExportInfo`, text: '依來源影片畫質輸出 MP4（4K 來源輸出 4K、1080P 來源輸出 1080P）；完成後下載為新的檔案，原始影片不變。' });
       this.errorBox = el('div', { class: 'error', id: `${p}Error`, hidden: true });
       this.statusBox = el('div', { class: 'status', id: `${p}Status` });
-      host.append(el('p', { class: 'sub help', text: intro }), this.spec, el('div', { class: 'actions' }, this.exportBtn),
+      host.append(el('p', { class: 'sub help', text: intro }), this.spec, el('div', { class: 'actions' }, this.exportBtn, this.exportCancel),
         el('div', { class: 'keeps-original help', text: '✓ 輸出影片不會覆蓋原始影片。' }),
         this.exportProgress, this.exportElapsed, el('div', { class: 'actions', style: 'margin-top:8px' }, this.exportDownload), this.exportInfo,
         this.errorBox, this.statusBox);
@@ -256,6 +257,7 @@
       this.renderVisibility();
       this.renderPresets();
       this.renderSpec();
+      if (this.o.onRefresh) this.o.onRefresh();
     }
     renderVisibility() {
       this.visList.replaceChildren(...clean(...this.model.items.map((item) => {
@@ -598,7 +600,7 @@
         originalName: this.videoFile.name,
         aspect: this.aspect,
         aspectTitle: this.aspectTitle(),
-        ui: { btn: this.exportBtn, progress: this.exportProgress, elapsed: this.exportElapsed, download: this.exportDownload, info: this.exportInfo, status: this.statusBox },
+        ui: { btn: this.exportBtn, cancel: this.exportCancel, progress: this.exportProgress, elapsed: this.exportElapsed, download: this.exportDownload, info: this.exportInfo, status: this.statusBox },
       });
       this.exportBtn.textContent = '輸出影片（另存新檔）';
       if (this.o.afterExport) this.o.afterExport();
@@ -633,11 +635,26 @@
   window.DSDialog = DSDialog;
 
   /**
-   * 浮動「預覽影像」(app FloatingPreviewPanel) for the 手機版 layout: the live video with the HUD
-   * at the same proportions as the stage and the export, while adjusting settings further down.
+   * 浮動「預覽影像」(app FloatingPreviewPanel, 1.8) for the 手機版 layout: the live video with the HUD
+   * at the same proportions as the stage and the export. Three sizes (小／中／大); dragging the video or
+   * the top bar moves the window, which stays inside the screen; its own play button and timeline
+   * drive the same video as the main preview. The HUD in it is locked.
    */
+  const FP_FACTORS = [1, 1.35, 1.70];
+  const FP = { margin: 8, bar: 30, controls: 36 };
+  /** The video's size for a size index in a screen of cw × ch (iOS videoSize). */
+  function floatingVideoSize(ratio, size, cw, ch) {
+    const baseW = ratio >= 1 ? 250 : Math.min(170, 300 * ratio), baseH = baseW / ratio;
+    const availableW = Math.max(80, cw - 2 * FP.margin), availableH = Math.max(80, ch * 0.75 - FP.bar - FP.controls);
+    const room = Math.min(availableW / baseW, availableH / baseH), largest = FP_FACTORS[2];
+    let factor;
+    if (room >= largest) factor = FP_FACTORS[size];
+    else if (room >= 1.2) factor = [1, 1 + (room - 1) / 2, room][size];
+    else factor = FP_FACTORS[size] * room / largest;
+    return { w: Math.round(baseW * factor), h: Math.round(baseH * factor) };
+  }
   const DSFloating = {
-    studio: null, raf: null,
+    studio: null, raf: null, size: 0, origin: null,
     toggle(studio) { if (this.studio === studio) this.close(); else this.open(studio); },
     open(studio) {
       this.studio = studio;
@@ -645,17 +662,45 @@
       document.querySelectorAll('[data-float]').forEach((b) => { b.classList.add('on'); b.textContent = '👁 關閉預覽'; });
       const loop = () => {
         if (!this.studio) return;
-        const ratio = this.studio.stageRatio();
-        const w = ratio >= 1 ? 250 : Math.min(170, 300 * ratio), h = w / ratio;
+        this.layout();
         const c = document.getElementById('floatingCanvas');
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
-        c.style.width = `${Math.round(w)}px`; c.style.height = `${Math.round(h)}px`;
-        if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
         this.studio.paintInto(c.getContext('2d'), c.width, c.height);
+        this.syncControls();
         this.raf = requestAnimationFrame(loop);
       };
       cancelAnimationFrame(this.raf);
       loop();
+    },
+    /** Size and place (kept inside the screen, also after a size change or a rotation). */
+    layout() {
+      const panel = document.getElementById('floatingPreview');
+      const c = document.getElementById('floatingCanvas');
+      const cw = window.innerWidth, ch = window.innerHeight;
+      const v = floatingVideoSize(this.studio.stageRatio(), this.size, cw, ch);
+      const pw = Math.max(v.w, 176), ph = FP.bar + v.h + FP.controls;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      c.style.width = `${v.w}px`; c.style.height = `${v.h}px`;
+      if (c.width !== Math.round(v.w * dpr) || c.height !== Math.round(v.h * dpr)) { c.width = Math.round(v.w * dpr); c.height = Math.round(v.h * dpr); }
+      panel.style.width = `${pw}px`; panel.style.height = `${ph}px`;
+      const o = this.clamp(this.origin || { x: cw - pw - 12, y: 72 }, pw, ph);
+      panel.style.transform = `translate(${o.x}px, ${o.y}px)`;
+      this.panelSize = { pw, ph };
+      document.querySelectorAll('#floatingSize button').forEach((b) => b.classList.toggle('on', Number(b.dataset.size) === this.size));
+    },
+    clamp(p, pw, ph) {
+      const m = FP.margin;
+      return { x: Math.min(Math.max(m, window.innerWidth - pw - m), Math.max(m, p.x)), y: Math.min(Math.max(m, window.innerHeight - ph - m), Math.max(m, p.y)) };
+    },
+    syncControls() {
+      const st = this.studio;
+      const seek = document.getElementById('floatingSeek'), play = document.getElementById('floatingPlay');
+      seek.max = String(Math.max(st.duration || 0, 0.1));
+      seek.disabled = play.disabled = !st.videoFile;
+      if (document.activeElement !== seek) seek.value = String(st.currentTime || 0);
+      const playing = st.videoFile && !st.video.paused;
+      play.textContent = playing ? '❚❚' : '▶';
+      play.setAttribute('aria-label', playing ? '暫停' : '播放');
+      document.getElementById('floatingTime').textContent = H.clock ? H.clock(st.currentTime || 0) : String(Math.floor(st.currentTime || 0));
     },
     close() {
       this.studio = null;
@@ -664,11 +709,36 @@
       if (panel) panel.hidden = true;
       document.querySelectorAll('[data-float]').forEach((b) => { b.classList.remove('on'); b.textContent = '👁 預覽影像'; });
     },
+    bind() {
+      const close = document.getElementById('floatingClose');
+      if (!close) return;
+      close.addEventListener('click', () => this.close());
+      document.querySelectorAll('#floatingSize button').forEach((b) => b.addEventListener('click', () => { this.size = Number(b.dataset.size); if (this.studio) this.layout(); }));
+      document.getElementById('floatingPlay').addEventListener('click', () => { if (this.studio) this.studio.togglePlay(); });
+      document.getElementById('floatingSeek').addEventListener('input', (e) => { if (this.studio) { this.studio.pause(); this.studio.seekTo(Number(e.target.value)); } });
+      // Dragging the video or the empty part of the bar moves the window; it stays where it is let go.
+      for (const handle of [document.getElementById('floatingDrag'), document.getElementById('floatingCanvas')]) {
+        handle.addEventListener('pointerdown', (e) => {
+          if (!this.studio) return;
+          e.preventDefault();
+          const m = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(document.getElementById('floatingPreview').style.transform) || [0, 0, 0];
+          const start = { x: Number(m[1]), y: Number(m[2]) }, from = { x: e.clientX, y: e.clientY };
+          handle.setPointerCapture(e.pointerId);
+          const move = (ev) => {
+            const { pw, ph } = this.panelSize || { pw: 176, ph: 200 };
+            this.origin = this.clamp({ x: start.x + ev.clientX - from.x, y: start.y + ev.clientY - from.y }, pw, ph);
+            if (this.studio) this.layout();
+          };
+          const up = () => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); handle.removeEventListener('pointercancel', up); };
+          handle.addEventListener('pointermove', move);
+          handle.addEventListener('pointerup', up);
+          handle.addEventListener('pointercancel', up);
+        });
+      }
+    },
   };
   window.DSFloating = DSFloating;
-  document.addEventListener('DOMContentLoaded', () => {
-    const close = document.getElementById('floatingClose');
-    if (close) close.addEventListener('click', () => DSFloating.close());
-  });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => DSFloating.bind());
+  else DSFloating.bind();
   window.DSStudio = { Studio, composeHud, flagImage, el, clean };
 })();

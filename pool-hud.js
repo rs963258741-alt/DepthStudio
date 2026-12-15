@@ -15,7 +15,7 @@
   function textSpec(id, timeline) {
     switch (id) {
       case 'hudClock': return timeline ? { text: '00:00', look: 'clock', live: (r) => P.PoolFormat.clock(r.videoTime) } : null;
-      case 'distanceValue': return { text: '0.0', look: 'distanceValue', live: (r) => P.PoolFormat.distance(r.distance), unit: 'M', placeholder: '--.-' };
+      case 'distanceValue': return { text: '0.0', look: 'distanceValue', live: (r) => P.PoolFormat.distance(r.distance), unit: 'M', placeholder: '--.-', label: 'DISTANCE' };
       case 'elapsedValue': return { text: '00:00', look: 'value', live: (r) => P.PoolFormat.clock(r.elapsedSeconds), placeholder: '--:--', label: 'DIVE TIME' };
       case 'lapValue': return { text: '01 / 01', look: 'value', live: (r) => P.PoolFormat.lap(r), placeholder: '-- / --', label: 'LAP' };
       case 'speedValue': return { text: '0.00 m/s', look: 'speed', live: (r) => `${P.PoolFormat.speed(r.speed)} m/s`, label: 'SPEED' };

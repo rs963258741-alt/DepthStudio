@@ -381,7 +381,7 @@
   const HUD_ITEMS = [
     { id: 'hudClock', title: '影片時間' },
     { id: 'identityGroup', title: '姓名、國旗與項目' },
-    { id: 'distanceValue', title: '累積距離數值與單位' },
+    { id: 'distanceValue', title: '累積距離（數值、單位與標籤）' },
     { id: 'elapsedValue', title: '閉氣時間（數值與標籤）' },
     { id: 'lapValue', title: '目前趟次（數值與標籤）' },
     { id: 'speedValue', title: '估算速率（數值與標籤）' },
@@ -392,7 +392,7 @@
   /** Fields whose text changes with the video time. */
   const LIVE_IDS = new Set(['hudClock', 'distanceValue', 'elapsedValue', 'lapValue', 'speedValue']);
   const DISCIPLINES = ['DYN', 'DYNB', 'DNF'];
-  const COUNTRIES = ['roc', 'hongkong', 'china', 'southkorea', 'malaysia', 'japan', 'chinesetaipei'];
+  const COUNTRIES = ['hongkong', 'china', 'southkorea', 'malaysia', 'japan', 'chinesetaipei'];
   const FOOTER_TEXT = '蕉流自潛設計';
   // A value with its label is placed by the block's centre.
   const DEFAULT_POSITIONS = {

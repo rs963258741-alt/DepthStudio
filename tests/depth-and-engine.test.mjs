@@ -213,7 +213,8 @@ test('interpolation is null outside the recorded dive (DiveDataInterpolator)', (
   assert.equal(i.reading(36.1), null);
   const m = i.reading(11.8);
   close(m.depthMeters, 9.04);
-  close(m.verticalSpeed, 0.3, 1e-9);
+  // 1.8: sample speeds from both neighbours (11 s: 0.4, 12 s: 0.55), interpolated → 0.52.
+  close(m.verticalSpeed, 0.4 + (0.55 - 0.4) * 0.8, 1e-9);
   assert.equal(i.reading(36).depthMeters, 0);
 });
 

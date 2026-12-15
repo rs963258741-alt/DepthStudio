@@ -30,7 +30,8 @@
   /** Shown only while the recorded dive covers the current video time. */
   const LIVE_IDS = new Set(['depthValue', 'elapsedValue', 'tempValue', 'speedValue']);
   const DIVE_TYPES = ['CWTB', 'CNF', 'CWT', 'FIM', 'VWT', 'DPV'];
-  const COUNTRIES = ['roc', 'hongkong', 'china', 'southkorea', 'malaysia', 'japan', 'chinesetaipei'];
+  /* 1.7.1: 「中華民國」 was removed; a saved 'roc' falls back to 中華台北. */
+  const COUNTRIES = ['hongkong', 'china', 'southkorea', 'malaysia', 'japan', 'chinesetaipei'];
   const HUD_SCHEMA = {
     storageKey: 'depthstudio.web.hud-settings.v2',
     presetKeys: { 1: 'depthstudio.web.hud-default-layout.v1', 2: 'depthstudio.web.hud-layout-preset2.v1' },
@@ -41,11 +42,12 @@
       tempValue: { x: 82, y: 18 }, speedValue: { x: 82, y: 74 }, profileBlock: { x: 50, y: 89 }, depthGauge: { x: 86, y: 46 },
     },
     visibility: { identityGroup: true, depthValue: true, elapsedValue: true, tempValue: true, speedValue: true, profileBlock: true, depthGauge: true },
-    extraDefaults: { displayName: 'name', country: 'chinesetaipei', divingType: 'CWTB' },
+    extraDefaults: { displayName: 'name', country: 'chinesetaipei', divingType: 'CWTB', gaugeMirrored: false },
     sanitizeExtra(r, src) {
       r.displayName = typeof src.displayName === 'string' ? Array.from(src.displayName).slice(0, 30).join('') : 'name';
       r.country = COUNTRIES.includes(src.country) ? src.country : 'chinesetaipei';
       r.divingType = DIVE_TYPES.includes(src.divingType) ? src.divingType : 'CWTB';
+      r.gaugeMirrored = src.gaugeMirrored === true; // 1.8 「左右鏡像」
     },
     originalColor() { return 'white'; },
   };
@@ -59,7 +61,7 @@
       case 'depthValue': return { text: '--.-', look: 'depthValue', live: (r) => fixed(r.depthMeters, 1), unit: 'M', label: 'DEPTH', labelFirst: true };
       case 'elapsedValue': return { text: '--:--', look: 'value', live: (r) => timeLabel(r.elapsedSeconds), label: 'DIVE TIME', labelFirst: true };
       case 'tempValue': return { text: '--', look: 'value', live: (r) => (r.temperatureCelsius === null || r.temperatureCelsius === undefined || !Number.isFinite(r.temperatureCelsius) ? '--' : fixed(r.temperatureCelsius, 1) + '°'), label: 'WATER TEMP', labelFirst: true };
-      case 'speedValue': return { text: '0.0 m/s', look: 'speed', live: (r) => fixed(r.verticalSpeed ?? 0, 1) + ' m/s', label: 'DEPTH / SEC', labelFirst: false };
+      case 'speedValue': return { text: '0.0 m/s', look: 'speed', live: (r) => HUDSpeedFormat.text(r.verticalSpeed), label: 'DEPTH / SEC', labelFirst: false };
       default: return null;
     }
   }
@@ -71,29 +73,84 @@
     if (!sorted.length) throw new Error('沒有可用的深度樣本。');
     return sorted;
   }
-  /** DiveDataInterpolator: linear interpolation; null outside the recorded interval. */
+  /** Sorted by time; of samples with the same time the last one is kept (1.8). */
+  function normalizedSamples(samples) {
+    const sorted = samples.map((s, i) => [s, i]).sort((a, b) => a[0].t - b[0].t || a[1] - b[1]).map((x) => x[0]);
+    const out = [];
+    for (const s of sorted) {
+      const last = out[out.length - 1];
+      if (last && Math.abs(last.t - s.t) < 1e-9) out[out.length - 1] = s; else out.push(s);
+    }
+    return out;
+  }
+  /**
+   * DiveDataInterpolator (1.8): linear depth and temperature; null outside the recorded interval.
+   * Speed: each sample has a signed vertical speed — the source's own (`speed`) when it gives one,
+   * otherwise from the slopes to its two neighbours weighted for uneven spacing (a smooth turn reads
+   * 0); between samples the speed is interpolated linearly; across a gap of more than 10 s nothing
+   * is invented (the plain depth change over the gap).
+   */
   class Interpolator {
-    constructor(samples) { this.samples = prepareSamples(samples); }
-    speed(i) {
-      const s = this.samples;
-      if (s.length < 2 || i < 0 || i + 1 >= s.length) return null;
-      return (s[i + 1].d - s[i].d) / (s[i + 1].t - s[i].t);
+    constructor(samples) {
+      this.samples = normalizedSamples(prepareSamples(samples));
+      this.speeds = Interpolator.sampleSpeeds(this.samples);
+    }
+    static sampleSpeeds(s) {
+      const gap = Interpolator.MAXIMUM_GAP;
+      return s.map((here, i) => {
+        if (Number.isFinite(here.speed)) return here.speed;
+        if (s.length < 2) return 0;
+        const before = i > 0 && here.t - s[i - 1].t <= gap;
+        const after = i + 1 < s.length && s[i + 1].t - here.t <= gap;
+        if (before && after) {
+          const a = s[i - 1], b = s[i + 1];
+          const h1 = here.t - a.t, h2 = b.t - here.t;
+          const s1 = (here.d - a.d) / h1, s2 = (b.d - here.d) / h2;
+          return (h2 * s1 + h1 * s2) / (h1 + h2);
+        }
+        if (before) return (here.d - s[i - 1].d) / (here.t - s[i - 1].t);
+        if (after) return (s[i + 1].d - here.d) / (s[i + 1].t - here.t);
+        return 0;
+      });
     }
     reading(t) {
       const s = this.samples;
       if (!Number.isFinite(t) || !s.length || t < s[0].t || t > s[s.length - 1].t) return null;
       const last = s[s.length - 1];
       const temp = (v) => (Number.isFinite(v) ? v : null);
-      if (t === last.t) return { elapsedSeconds: t, depthMeters: last.d, temperatureCelsius: temp(last.temp), verticalSpeed: this.speed(s.length - 2) };
+      if (s.length === 1 || t === last.t) {
+        return { elapsedSeconds: t, depthMeters: last.d, temperatureCelsius: temp(last.temp), verticalSpeed: s.length === 1 ? null : this.speeds[s.length - 1] };
+      }
       let low = 0, high = s.length - 1;
       while (low + 1 < high) { const mid = (low + high) >> 1; if (s[mid].t <= t) low = mid; else high = mid; }
-      const a = s[low], b = s[Math.min(low + 1, s.length - 1)];
-      const f = (t - a.t) / (b.t - a.t);
+      const a = s[low], b = s[low + 1];
+      const interval = b.t - a.t;
+      const f = interval > 0 ? (t - a.t) / interval : 0;
       let tc;
       if (Number.isFinite(a.temp) && Number.isFinite(b.temp)) tc = a.temp + (b.temp - a.temp) * f;
       else tc = Number.isFinite(a.temp) ? a.temp : (Number.isFinite(b.temp) ? b.temp : null);
-      return { elapsedSeconds: t, depthMeters: a.d + (b.d - a.d) * f, temperatureCelsius: tc, verticalSpeed: (b.d - a.d) / (b.t - a.t) };
+      const speed = interval > Interpolator.MAXIMUM_GAP
+        ? (b.d - a.d) / interval
+        : this.speeds[low] + (this.speeds[low + 1] - this.speeds[low]) * f;
+      return { elapsedSeconds: t, depthMeters: a.d + (b.d - a.d) * f, temperatureCelsius: tc, verticalSpeed: speed };
     }
+  }
+  Interpolator.MAXIMUM_GAP = 10;
+
+  /** The HUD's 深度變化速度 (1.8): the speed without its sign, cut (not rounded) to one decimal. */
+  const HUDSpeedFormat = {
+    tenths(speed) { return Number.isFinite(speed) ? Math.floor(Math.abs(speed) * 10 + 1e-6) / 10 : 0; },
+    text(speed) { return fixed(this.tenths(speed), 1) + ' m/s'; },
+  };
+
+  /** Water temperature in °C from a value and its unit (1.8): K, °F or °C; null outside −10…60 °C. */
+  function waterCelsius(value, units) {
+    if (!Number.isFinite(value)) return null;
+    const key = String(units ?? '').toLowerCase().replace(/[°º]/g, '').trim();
+    let c = value;
+    if (key === 'k' || key === 'kelvin') c = value - 273.15;
+    else if (key === 'f' || key === 'degf' || key === 'fahrenheit') c = (value - 32) * 5 / 9;
+    return c >= -10 && c <= 60 ? c : null;
   }
 
   const DEMO_DEPTHS = [0, 2.3, 3, 3.3, 3.4, 3.9, 5, 5.7, 6.5, 7.7, 8.3, 8.8, 9.1, 9.9, 10.5, 11.2, 11.5, 11.9, 11.9, 11.9, 11.9, 11.2, 10.8, 10.1, 9.5, 8.8, 8.2, 7.5, 6.8, 5.9, 5.2, 4.3, 3.5, 2.7, 1.8, 0.9, 0];
@@ -367,27 +424,44 @@
     const limit = Math.ceil(depth / 50) * 50;
     return { limit, step: Math.max(50, Math.ceil(limit / 100) * 10) };
   }
+  /**
+   * Geometry in a 170 × 400 design box (DepthGauge.swift). 1.8: `mirrored` swaps everything
+   * left-right (texts still read normally); 1.8.1: `declaredDepth` (「宣告 X m」, the scale covers
+   * it too) and `earlyTurnDepth` (the yellow mark; passed only while it shows).
+   */
   class DepthGaugeGeometry {
-    constructor(unit, maximumDepth) {
+    constructor(unit, maximumDepth, options = {}) {
       this.unit = unit; this.maximumDepth = maximumDepth;
+      this.mirrored = !!options.mirrored;
       this.factor = unit * 0.56 / 400;
       const d = (v) => v * this.factor;
       this.d = d;
       this.size = { width: d(170), height: d(400) };
-      this.panel = { x: d(52), y: d(1), w: d(100), h: d(398) };
+      const W = this.size.width;
+      const mx = (x) => (this.mirrored ? W - x : x);
+      const mrect = (x, y, w, h) => (this.mirrored ? { x: W - x - w, y, w, h } : { x, y, w, h });
+      this.panel = mrect(d(52), d(1), d(100), d(398));
       this.panelCorner = d(14); this.panelBorderWidth = d(1.5);
-      this.titleX = d(64); this.titleCenterY = d(18); this.titleFontSize = d(10); this.titleTracking = d(1.3);
-      this.bar = { x: d(64), y: d(34), w: d(18), h: d(348) };
+      this.titleX = mx(d(64)); this.titleCenterY = d(18); this.titleFontSize = d(10); this.titleTracking = d(1.3);
+      this.bar = mrect(d(64), d(34), d(18), d(348));
       this.barCorner = this.bar.w / 2; this.barBorderWidth = d(1);
       this.scaleTop = d(44); this.scaleBottom = d(372);
-      this.tickStart = d(87); this.majorTickEnd = d(99); this.minorTickEnd = d(94);
+      this.tickStart = mx(d(87)); this.majorTickEnd = mx(d(99)); this.minorTickEnd = mx(d(94));
       this.majorTickWidth = d(1.6); this.minorTickWidth = d(1);
-      this.labelX = d(104); this.labelFontSize = d(23);
+      this.labelX = mx(d(104)); this.labelFontSize = d(23);
       this.badgeHeight = d(30); this.badgeBodyWidth = d(50); this.badgeTipLength = d(12); this.badgeCorner = d(6);
       this.badgeStrokeWidth = d(1.5); this.badgeFontSize = d(22);
-      this.badgeTipX = this.bar.x + d(3);
       this.badgeWidth = this.badgeBodyWidth + this.badgeTipLength;
-      this.scale = gaugeScale(maximumDepth);
+      /** x of the badge's point, just over the bar's edge (left edge; mirrored, right edge). */
+      this.badgeTipX = this.mirrored ? this.bar.x + this.bar.w - d(3) : this.bar.x + d(3);
+      this.badgeLeft = this.mirrored ? this.badgeTipX : this.badgeTipX - this.badgeWidth;
+      const local = this.badgeBodyWidth / 2 + d(1);
+      this.badgeTextX = this.mirrored ? this.badgeLeft + this.badgeWidth - local : this.badgeLeft + local;
+      const declared = options.declaredDepth;
+      this.declared = Number.isFinite(declared) && declared > 0 ? declared : null;
+      this.scale = gaugeScale(Math.max(maximumDepth, this.declared ?? 0));
+      const turn = options.earlyTurnDepth;
+      this.earlyTurn = Number.isFinite(turn) && turn > 0 && turn <= this.scale.limit + 1e-9 ? turn : null;
     }
     y(depth) {
       const f = clamp((Number.isFinite(depth) ? depth : 0) / this.scale.limit, 0, 1);
@@ -397,7 +471,63 @@
     get minorDepths() { const { limit, step } = this.scale; return this.majorDepths.map((v) => v + step / 2).filter((v) => v < limit); }
     badgeText(depth) { return String(Math.round(Number.isFinite(depth) ? Math.max(0, depth) : 0)); }
     get maximumText() { return this.badgeText(this.maximumDepth); }
+    /** x in the badge for an x of the normal (point on the right) layout. */
+    badgeX(localX) { return this.mirrored ? this.badgeLeft + this.badgeWidth - localX : this.badgeLeft + localX; }
+    /** The scale label that 「宣告 X m」 replaces (the same depth). */
+    get hiddenLabelDepth() { const dd = this.declared; return dd === null ? null : (this.majorDepths.find((v) => Math.abs(v - dd) < 1e-6) ?? null); }
+    declaredLine(depth) {
+      const y = this.y(depth), d = this.d;
+      return [{ x: this.mirrored ? this.bar.x + this.bar.w + d(2) : this.bar.x - d(2), y }, { x: this.majorTickEnd, y }];
+    }
+    declaredTextCenterY(depth) {
+      const d = this.d, target = this.y(depth), clearance = d(20);
+      const others = this.majorDepths.filter((v) => Math.abs(v - depth) >= 1e-6).map((v) => this.y(v));
+      let center = target;
+      if (others.length) {
+        const nearest = others.reduce((a, b) => (Math.abs(b - target) < Math.abs(a - target) ? b : a));
+        if (Math.abs(nearest - target) < clearance) {
+          const direction = target >= nearest ? 1 : -1;
+          center = nearest + direction * clearance;
+          if (center > this.size.height - d(10) || center < d(10)) center = nearest - direction * clearance;
+        }
+      }
+      return Math.min(this.size.height - d(10), Math.max(d(10), center));
+    }
+    /** The box of 「宣告 X m」: in the label column to the gauge's edge. */
+    declaredTextBox(centerY) {
+      const d = this.d, h = d(18);
+      return this.mirrored
+        ? { left: d(1), right: this.labelX, top: centerY - h / 2, bottom: centerY + h / 2 }
+        : { left: this.labelX, right: this.size.width - d(1), top: centerY - h / 2, bottom: centerY + h / 2 };
+    }
+    declaredLeader(depth) {
+      const textY = this.declaredTextCenterY(depth), depthY = this.y(depth);
+      if (Math.abs(textY - depthY) <= 0.5) return null;
+      const edge = this.mirrored ? this.labelX + this.d(2) : this.labelX - this.d(2);
+      return [{ x: this.majorTickEnd, y: depthY }, { x: edge, y: textY }];
+    }
+    earlyTurnLine(depth) {
+      const y = this.y(depth), d = this.d;
+      return [{ x: this.mirrored ? this.bar.x + this.bar.w + d(4) : this.bar.x - d(4), y }, { x: this.majorTickEnd, y }];
+    }
+    /** Centre y of the tag: at its depth, or moved clear of the maximum-depth badge. */
+    earlyTurnTagCenterY(depth) {
+      const target = this.y(depth), maximumY = this.y(this.maximumDepth), h = this.badgeHeight;
+      const clearance = h + this.d(4);
+      let center = target;
+      if (Math.abs(target - maximumY) < clearance) {
+        const above = maximumY - clearance;
+        center = above - h / 2 >= 0 ? above : maximumY + clearance;
+      }
+      return Math.min(this.size.height - h / 2, Math.max(h / 2, center));
+    }
+    earlyTurnLeader(depth) {
+      const tagY = this.earlyTurnTagCenterY(depth), depthY = this.y(depth);
+      if (Math.abs(tagY - depthY) <= 0.5) return null;
+      return [{ x: this.badgeTipX, y: tagY }, { x: this.mirrored ? this.bar.x + this.bar.w : this.bar.x, y: depthY }];
+    }
   }
+
   const GAUGE_COLORS = {
     panelFill: { red: 0.03, green: 0.09, blue: 0.17, alpha: 0.80 },
     panelBorder: { red: 0.50, green: 0.74, blue: 0.96, alpha: 0.60 },
@@ -411,7 +541,188 @@
     maximumFill: { red: 0.97, green: 0.98, blue: 1.0, alpha: 1 },
     maximumStroke: { red: 0.45, green: 0.58, blue: 0.72, alpha: 1 },
     badgeText: { red: 0.02, green: 0.09, blue: 0.18, alpha: 1 },
+    declared: { red: 0.36, green: 0.88, blue: 0.86, alpha: 1 },
+    earlyTurnFill: { red: 1.0, green: 0.82, blue: 0.10, alpha: 1 },
+    earlyTurnStroke: { red: 0.30, green: 0.22, blue: 0.0, alpha: 1 },
+    earlyTurnText: { red: 0.10, green: 0.07, blue: 0.0, alpha: 1 },
   };
+
+  /* ---------------- 1.8 手動節點（無需手錶）(DiveManualNodes.swift) ---------------- */
+  const DATA_SOURCES = [
+    { id: 'watch', title: '手錶數據' },
+    { id: 'manual', title: '手動節點（無需手錶）' },
+  ];
+  const MANUAL_REMINDER = '手動節點模式無須匯入手錶數據。HUD 的深度與速率僅依你輸入的最大深度和三個時間節點推算，可能與實際潛水情況有誤差。';
+  const MANUAL_FIELDS = { maximumDepth: '實際最大深度', start: '開始下潛', bottom: '抵達最大深度', surface: '回到水面' };
+  const roundedAway = (v) => roundHalfAway(v);
+  /** 「30」, 「29.5」. */
+  function depthString(depth) { return depth === roundedAway(depth) ? String(roundedAway(depth)) : fixed(depth, 1); }
+  /** 「15」, 「15.5」 (seconds, to a tenth). */
+  function secondsString(seconds) { const r = roundedAway(seconds * 10) / 10; return r === roundedAway(r) ? String(roundedAway(r)) : fixed(r, 1); }
+
+  /** The real maximum depth D and the three video times (nulls while not set). */
+  class ManualNodes {
+    constructor(src = {}) {
+      this.maximumDepth = src.maximumDepth ?? null;
+      this.start = src.start ?? null; this.bottom = src.bottom ?? null; this.surface = src.surface ?? null;
+      this.declaredText = src.declaredText ?? '';
+    }
+    copy(change) { return new ManualNodes({ ...this, ...change }); }
+    time(field) { return this[field] ?? null; }
+    /** What is missing or wrong: D a finite number above 0, and 0 ≤ t₀ < t₁ < t₂ ≤ the video's length. */
+    problems(videoDuration) {
+      const result = [];
+      const depth = this.maximumDepth;
+      if (depth !== null) {
+        if (!(Number.isFinite(depth) && depth > 0)) result.push({ field: 'maximumDepth', message: '最大深度須為大於 0 的數字。' });
+      } else result.push({ field: 'maximumDepth', message: '請輸入實際最大深度（公尺）。' });
+      const duration = Number.isFinite(videoDuration) && videoDuration > 0 ? videoDuration : null;
+      for (const field of ['start', 'bottom', 'surface']) {
+        const value = this.time(field), title = MANUAL_FIELDS[field];
+        if (value === null) { result.push({ field, message: `請標記或輸入「${title}」的時間。` }); continue; }
+        if (!Number.isFinite(value) || value < 0) result.push({ field, message: `「${title}」的時間不可小於 0。` });
+        else if (duration !== null && value > duration + 1e-6) result.push({ field, message: `「${title}」超過影片長度 ${timeLabel(duration)}。` });
+      }
+      const { start: t0, bottom: t1, surface: t2 } = this;
+      if (t0 !== null && t1 !== null && Number.isFinite(t0) && Number.isFinite(t1) && !(t0 < t1)) result.push({ field: 'bottom', message: '「抵達最大深度」必須晚於「開始下潛」。' });
+      if (t1 !== null && t2 !== null && Number.isFinite(t1) && Number.isFinite(t2) && !(t1 < t2)) result.push({ field: 'surface', message: '「回到水面」必須晚於「抵達最大深度」。' });
+      return result;
+    }
+    /** The worked-out dive, or null while anything is missing or wrong. */
+    profile(videoDuration) {
+      if (this.problems(videoDuration).length) return null;
+      return new ManualProfile(this.maximumDepth, this.start, this.bottom, this.surface);
+    }
+  }
+
+  /**
+   * Depth and speed of a manual-node dive at a video time. Each part (down t₀→t₁, up t₁→t₂) uses
+   * its progress u with F(u) = u − 0.10·sin(2πu)/(2π); speed (D / part's seconds)·(1 − 0.10·cos(2πu)).
+   */
+  class ManualProfile {
+    constructor(maximumDepth, start, bottom, surface) {
+      this.maximumDepth = maximumDepth; this.start = start; this.bottom = bottom; this.surface = surface;
+    }
+    static progress(u) { const x = clamp(u, 0, 1); return x - ManualProfile.WOBBLE * Math.sin(2 * Math.PI * x) / (2 * Math.PI); }
+    static speedFactor(u) { return 1 - ManualProfile.WOBBLE * Math.cos(2 * Math.PI * clamp(u, 0, 1)); }
+    get descentSeconds() { return this.bottom - this.start; }
+    get ascentSeconds() { return this.surface - this.bottom; }
+    depth(t) {
+      if (!Number.isFinite(t) || t < this.start || t > this.surface) return null;
+      if (t <= this.bottom) return this.maximumDepth * ManualProfile.progress((t - this.start) / this.descentSeconds);
+      return this.maximumDepth * (1 - ManualProfile.progress((t - this.bottom) / this.ascentSeconds));
+    }
+    speed(t) {
+      if (!Number.isFinite(t) || t < this.start || t > this.surface) return null;
+      if (Math.abs(t - this.bottom) < 1e-9) return 0;
+      if (t < this.bottom) return this.maximumDepth / this.descentSeconds * ManualProfile.speedFactor((t - this.start) / this.descentSeconds);
+      return -this.maximumDepth / this.ascentSeconds * ManualProfile.speedFactor((t - this.bottom) / this.ascentSeconds);
+    }
+    /** The dive as a log: samples every 0.1 s from t₀ (log time 0) to t₂, plus the exact turn and surface. */
+    get record() {
+      if (this._record) return this._record;
+      const times = [];
+      for (let i = 0, t = this.start; t < this.surface; i++, t = this.start + i * ManualProfile.STEP) times.push(t);
+      times.push(this.bottom, this.surface);
+      const unique = [...new Set(times.map((t) => roundedAway(t * 1e6) / 1e6))].sort((a, b) => a - b);
+      const samples = unique.map((t) => ({ t: t - this.start, d: Math.max(0, this.depth(t) ?? 0), temp: null, speed: this.speed(t) ?? 0 }));
+      this._record = {
+        manufacturer: null, computerModel: '手動節點（推算）', serialNumber: null, dateTime: null,
+        durationSeconds: this.surface - this.start, maximumDepthMeters: this.maximumDepth, averageDepthMeters: averageDepth(samples), samples,
+      };
+      return this._record;
+    }
+    /** Log time = video time − t₀ (the sync's delay is t₀). */
+    get delay() { return this.start; }
+    get averageSpeeds() { return averageSpeeds(this.maximumDepth, this.start, this.bottom, this.surface); }
+  }
+  ManualProfile.WOBBLE = 0.10;
+  ManualProfile.STEP = 0.1;
+
+  /** 下潛、上升、整體平均速率: D/(t₁−t₀), D/(t₂−t₁), 2D/(t₂−t₀); null where the times are missing. */
+  function averageSpeeds(depth, start, bottom, surface) {
+    const rate = (distance, from, to) => (Number.isFinite(distance) && distance > 0 && Number.isFinite(from) && Number.isFinite(to) && to > from ? distance / (to - from) : null);
+    return { descent: rate(depth, start, bottom), ascent: rate(depth, bottom, surface), overall: rate(Number.isFinite(depth) ? 2 * depth : null, start, surface) };
+  }
+  /** From a watch log: start of the descent, first arrival at the maximum and return to the surface. */
+  function logAverageSpeeds(lm) {
+    return lm ? averageSpeeds(lm.maximumDepth, lm.descentStartTime, lm.firstMaximumTime, lm.surfaceTime) : averageSpeeds(null, null, null, null);
+  }
+  /** "1.5 m/s" or "—". */
+  function averageSpeedText(speed) { return Number.isFinite(speed) ? fixed(roundedAway(speed * 10) / 10, 1) + ' m/s' : '—'; }
+
+  /* ---------------- 1.8.1 宣告深度與 Early Turn (EarlyTurn.swift) ---------------- */
+  /** A typed depth: { kind: 'empty' | 'depth' | 'invalid', value }. */
+  function depthEntry(text) {
+    const t = String(text ?? '').normalize('NFKC').trim().replace(/,/g, '.').replace(/m/gi, '').trim();
+    if (!t) return { kind: 'empty', value: null };
+    const v = /^[+]?(\d+\.?\d*|\.\d+)$/.test(t) ? Number(t) : NaN;
+    if (!Number.isFinite(v) || v <= 0) return { kind: 'invalid', value: null };
+    return { kind: 'depth', value: v };
+  }
+  /** 「20 m」, 「29.9 m」, 「29.95 m」. */
+  function depthText(depth) {
+    const r = roundedAway(depth * 100) / 100;
+    if (r === roundedAway(r)) return `${roundedAway(r)} m`;
+    return fixed(r, 2).replace(/0+$/, '') + ' m';
+  }
+  const NO_PLAN = { declaredDepth: null, turnDepth: null, turnLogTime: null, messages: [] };
+  /** Whether the yellow mark shows for a reading (from the turn to the end of the dive). */
+  function showsTurn(plan, reading) {
+    return !!(plan && reading && plan.turnDepth !== null && plan.turnLogTime !== null && reading.elapsedSeconds >= plan.turnLogTime - 1e-6);
+  }
+  /** The first log time the descent reaches `depth` (interpolated); null if it never gets there. */
+  function firstReach(depth, unsorted) {
+    if (!unsorted.length) return null;
+    const s = normalizedSamples(unsorted);
+    let deepest = 0;
+    s.forEach((x, i) => { if (x.d > s[deepest].d) deepest = i; });
+    if (s[deepest].d < depth - 1e-9) return null;
+    for (let i = 0; i <= deepest; i++) {
+      if (s[i].d < depth - 1e-9) continue;
+      if (i === 0) return s[0].t;
+      const a = s[i - 1], b = s[i];
+      const span = b.d - a.d;
+      if (span <= 0) return b.t;
+      return a.t + (b.t - a.t) * clamp((depth - a.d) / span, 0, 1);
+    }
+    return null;
+  }
+  /** The watch log: the declared depth as typed; the Early Turn from the first moment the descent reaches it. */
+  function watchPlan(declaredText, earlyTurnText, samples) {
+    const plan = { declaredDepth: null, turnDepth: null, turnLogTime: null, messages: [] };
+    const declared = depthEntry(declaredText), early = depthEntry(earlyTurnText);
+    if (declared.kind === 'depth') plan.declaredDepth = declared.value;
+    else if (declared.kind === 'invalid') plan.messages.push('宣告深度須為大於 0 的數字（公尺），請修正。');
+    if (early.kind === 'invalid') plan.messages.push('Early Turn 深度須為大於 0 的數字（公尺），請修正；目前不顯示黃色標記。');
+    else if (early.kind === 'depth') {
+      const turn = early.value;
+      const time = firstReach(turn, samples);
+      if (plan.declaredDepth !== null && turn >= plan.declaredDepth) {
+        plan.messages.push(`Early Turn 深度應小於宣告深度 ${depthText(plan.declaredDepth)}；目前不顯示黃色標記。`);
+      } else if (time !== null) {
+        plan.turnDepth = turn; plan.turnLogTime = time;
+        const deepest = Math.max(0, ...samples.map((x) => x.d));
+        if (deepest > turn + 0.3) plan.messages.push(`錶檔在 ${depthText(turn)} 之後繼續下潛到 ${depthText(roundedAway(deepest * 10) / 10)}，請核對 Early Turn 深度（仍依錶檔播放）。`);
+      } else {
+        plan.messages.push(`本潛次未達設定深度（Early Turn ${depthText(turn)}），不顯示黃色標記。`);
+      }
+    }
+    return plan;
+  }
+  /** The manual nodes: when the real maximum is less than the declared depth, the mark is at the real maximum from the deepest node. */
+  function manualPlan(declaredText, profile) {
+    const declared = depthEntry(declaredText);
+    if (declared.kind === 'invalid') return { ...NO_PLAN, messages: ['宣告深度須為大於 0 的數字（公尺），請修正。'] };
+    if (declared.kind === 'empty') return NO_PLAN;
+    const dd = declared.value;
+    if (!profile) return { ...NO_PLAN, declaredDepth: dd };
+    if (profile.maximumDepth < dd) {
+      return { declaredDepth: dd, turnDepth: profile.maximumDepth, turnLogTime: profile.bottom - profile.start,
+        messages: [`實際最大深度 ${depthText(profile.maximumDepth)} 小於宣告深度 ${depthText(dd)}：在最深節點顯示 Early Turn。`] };
+    }
+    return { ...NO_PLAN, declaredDepth: dd, messages: ['實際最大深度已達宣告深度，不顯示 Early Turn。'] };
+  }
 
   /** Export sample times: start, start + step, … (multiplication, no drift), then end. */
   function sampleTimes(start, end, step) {
@@ -436,5 +747,9 @@
     Interpolator, prepareSamples, demoRecord, DEMO_DEPTHS,
     SYNC_MODES, MAXIMUM_EVENTS, SYNC_POINTS, LEVEL_TEXT, landmarks, SyncState, syncClock, signedSeconds, describeDelay, parseDelay, checkLevel,
     DepthProfileGeometry, DepthGaugeGeometry, gaugeScale, GAUGE_COLORS, sampleTimes, quantize,
+    // 1.8 / 1.8.1
+    normalizedSamples, HUDSpeedFormat, waterCelsius, DATA_SOURCES, MANUAL_REMINDER, MANUAL_FIELDS, depthString, secondsString,
+    ManualNodes, ManualProfile, averageSpeeds, logAverageSpeeds, averageSpeedText,
+    depthEntry, depthText, NO_PLAN, showsTurn, firstReach, watchPlan, manualPlan,
   };
 });
