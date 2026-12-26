@@ -1,6 +1,6 @@
 /*
- * Depth Studio Web V11.2／V11.3 — checks of the three DepthStudio-Claude-V2 items and what they touch:
- * 01 depth chart width / height, 02 出水後隱藏所有數據, 03 Reels 安全區.
+ * Depth Studio Web V11.2–V11.4 — checks of the DepthStudio-Claude-V2 items and what they touch:
+ * 01 depth chart width / height, 02 出水後隱藏所有數據, 03 the Reels safe area is gone (removed in V11.4).
  *
  *   python3 -m http.server 8765                         # this version (repository root)
  *   (cd <checkout of V11.1> && python3 -m http.server 8766)   # optional: DS_OLD_URL, pixel comparison and speed
@@ -285,59 +285,41 @@ async function item02(page, L, from, fps) {
   check('02', `[${L}] 隱藏時整組 HUD 都沒有（含姓名、曲線、指示計），欄位勾選不變`, blank && (await setting(page, 'JSON.stringify(s.visibility)')) === visibility);
 }
 
-/* ---------- 03 ---------- */
+/* ---------- 03: removed in V11.4 ---------- */
 async function item03(page, L, prefix = 'depth') {
-  const ui = prefix === 'pool' ? P : D;
-  const label = () => page.getAttribute(`#${prefix}HudCanvas`, 'aria-label');
+  const ui = prefix === 'pool' ? P : D, M = prefix === 'pool' ? '泳池' : '深度';
   await page.click(`#${prefix}AspectRow .aspect[data-aspect=vertical916]`); await frames(page);
-  // The factory layout: every field is on the 9:16 picture.
-  await page.evaluate(`(() => { const s = ${ui}.studio; s.keep = JSON.stringify([s.settings.positions, s.settings.transforms]); const f = s.model.builtIn(); s.settings.positions = f.positions; s.settings.transforms = f.transforms; s.changed(); })()`);
-  await frames(page);
-  const positions = await page.evaluate(`JSON.stringify(${ui}.studio.settings.positions)`);
-  const off = await label();
-  await page.locator(`#${prefix}ReelsSafeArea`).scrollIntoViewIfNeeded();
-  await page.click(`#${prefix}ReelsSafeArea`); await frames(page);
-  const on = await label();
-  const state = () => page.evaluate((ui) => {
-    const st = window[ui.replace('window.', '')].studio, c = st.canvas, d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let orange = 0;
-    for (let i = 0; i < d.length; i += 4) if (d[i] > 220 && d[i + 1] > 110 && d[i + 1] < 185 && d[i + 2] < 70 && d[i + 3] > 200) orange++;
-    return { out: st.reelsOutside.map((b) => b.id), drawn: st.boxes.length, orange };
-  }, ui);
-  const first = await state();
-  check('03', `[${L}] ${prefix === 'pool' ? '泳池' : '深度'}：預設關閉；開啟後預設版面沒有任何欄位被標示超出`, !off.includes('安全區') && on.includes('Reels 安全區') && first.out.length === 0 && first.orange === 0 && first.drawn >= 5, `${first.drawn} 個欄位、超出 ${first.out.join('、') || '0'}`);
-  // The guide alone on an empty canvas: a frame at the edge and its title, nothing (no mask) inside.
-  const guide = await page.evaluate(() => {
-    const a = document.createElement('canvas'); a.width = 1080; a.height = 1920; const q = a.getContext('2d'); window.DSHud.ReelsSafeArea.drawGuide(q, 1080, 1920, 1);
-    const m = q.getImageData(0, 0, 1080, 1920).data; let edge = 0, inner = 0;
-    for (let y = 0; y < 1920; y++) for (let x = 0; x < 1080; x++) if (m[(y * 1080 + x) * 4 + 3]) { if (x < 3 || y < 3 || x > 1076 || y > 1916) edge++; else if (y > 20) inner++; }
-    return { edge, inner };
-  });
-  check('03', `[${L}] 框線在 9:16 畫面邊緣，畫面內沒有遮罩`, guide.edge > 3000 && guide.inner === 0, `邊緣 ${guide.edge} 點、畫面內 ${guide.inner} 點`);
-  await page.locator(`#${prefix}Stage`).screenshot({ path: path.join(OUT, `reels_${prefix}_${page.layout}.png`) });
+  const left = await page.evaluate((prefix) => ({ text: /安全區|Reels|\bnull\b|undefined/.test(document.getElementById(`${prefix}Mode`).innerText) || /安全區/.test(document.body.textContent), ids: document.querySelectorAll('[id*=Reels]').length, switches: [...document.querySelectorAll(`#${prefix}Switches input`)].map((i) => i.id) }), prefix);
+  check('03', `[${L}] ${M}：沒有安全區的開關、說明或提示`, !left.text && left.ids === 0 && left.switches.join() === (prefix === 'pool' ? '' : 'depthHideAfterSurfacing'), `03 的開關：${left.switches.join('、') || '無'}`);
   const id = prefix === 'pool' ? 'distanceValue' : 'depthValue';
-  const move = async (x, y) => { await page.evaluate(([ui, id, p]) => { const s = window[ui.replace('window.', '')].studio; s.settings.positions[id] = p; s.changed(); }, [ui, id, { x, y }]); await frames(page); return state(); };
-  const edges = [await move(97, 45), await move(45, 1), await move(45, 99), await move(3, 45)];
-  await page.locator(`#${prefix}Stage`).screenshot({ path: path.join(OUT, `reels_${prefix}_${page.layout}_outside.png`) });
-  check('03', `[${L}] 移到右、上、下、左邊緣外都出現橘色外框（只標示該欄位）`, edges.every((e) => e.out.length === 1 && e.out[0] === id && e.orange > 60), edges.map((e) => `${e.orange} 點`).join('／'));
-  const corner = await move(80, 78); // the lower right, where Instagram has its buttons
-  check('03', `[${L}] 仍在畫面內（包含右下角按鈕的位置）就不標示`, corner.out.length === 0 && corner.orange === 0);
-  await page.evaluate(([ui, id, p]) => { const s = window[ui.replace('window.', '')].studio; s.settings.positions[id] = JSON.parse(p)[id]; s.changed(); }, [ui, id, positions]);
-  check('03', `[${L}] 開關不改任何欄位位置`, (await page.evaluate(`JSON.stringify(${ui}.studio.settings.positions)`)) === positions);
-  await page.click(`#${prefix}AspectRow .aspect[data-aspect=square]`); await frames(page);
-  check('03', `[${L}] 1:1 版型：不畫安全區、顯示提示`, !(await label()).includes('安全區') && await page.isVisible(`#${prefix}ReelsRatioHint`), await page.textContent(`#${prefix}ReelsRatioHint`));
-  await page.click(`#${prefix}AspectRow .aspect[data-aspect=vertical916]`); await frames(page);
-  await page.evaluate(`(() => { const s = ${ui}.studio, k = JSON.parse(s.keep); s.settings.positions = k[0]; s.settings.transforms = k[1]; s.changed(); })()`); await frames(page);
+  const state = () => page.evaluate((ui) => {
+    const st = window[ui.replace('window.', '')].studio, c = st.canvas, d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let orange = 0, hash = 0;
+    for (let i = 0; i < d.length; i += 4) { if (d[i] > 220 && d[i + 1] > 110 && d[i + 1] < 185 && d[i + 2] < 70 && d[i + 3] > 200) orange++; hash = (hash * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7 + d[i + 3] * 11) | 0; }
+    return { orange, hash, label: c.getAttribute('aria-label') };
+  }, ui);
+  const keep = await page.evaluate(([ui, id]) => JSON.stringify(window[ui.replace('window.', '')].studio.settings.positions[id]), [ui, id]);
+  const move = async (p) => { await page.evaluate(([ui, id, p]) => { const s = window[ui.replace('window.', '')].studio; s.settings.positions[id] = p; s.changed(); }, [ui, id, p]); await frames(page); return state(); };
+  const edges = [];
+  for (const [x, y] of [[97, 45], [45, 1], [45, 99], [3, 45]]) edges.push(await move({ x, y }));
+  await page.locator(`#${prefix}Stage`).screenshot({ path: path.join(OUT, `edge_${prefix}_${page.layout}.png`) });
+  check('03', `[${L}] ${M}：欄位移到四個邊緣外都沒有橘色外框或文字提醒`, edges.every((e) => e.orange === 0 && !/安全區|超出/.test(e.label)), edges.map((e) => `${e.orange} 點`).join('／'));
+  // A setting saved by V11.2 / V11.3 with the switch on: nothing is drawn for it.
+  const plain = await move(JSON.parse(keep));
+  await page.evaluate((ui) => { const s = window[ui.replace('window.', '')].studio; s.settings.showsReelsSafeArea = true; s.changed(); }, ui); await frames(page);
+  const old = await state();
+  await page.evaluate((ui) => { const s = window[ui.replace('window.', '')].studio; delete s.settings.showsReelsSafeArea; s.changed(); }, ui); await frames(page);
+  check('03', `[${L}] ${M}：舊設定開著安全區時，畫面逐像素相同`, old.hash === plain.hash && old.label === plain.label);
 }
 
 /* ---------- export against the preview ---------- */
-async function exported(page, L, prefix, source, name, { hideAt = null, times, reels }) {
+async function exported(page, L, prefix, source, name, { hideAt = null, times }) {
   const ui = prefix === 'pool' ? P : D, file = path.join(OUT, `${name}.mp4`), src = probe(source);
   const r = await runExport(page, prefix, file);
   if (!r.ok) { check('輸出', `[${L}] ${name}`, false, r.status); return; }
   const o = probe(file);
   check('輸出', `[${L}] ${name}：影格率、影格數、片長、音訊與來源相同`, near(o.fps, src.fps, 0.02) && Math.abs(o.frames - src.frames) <= 1 && near(o.seconds, src.seconds, 0.05) && o.audio !== null && near(o.audio, src.audio, 0.15), `${o.w}×${o.h}・${o.fps.toFixed(2)} fps・${o.frames} 格・${r.seconds.toFixed(1)} 秒`);
   // Exported frames = source + the page's own drawing; and = what the editing stage shows.
-  await page.evaluate(`(() => { const s = ${ui}.studio; s.setEditing(false); s.settings.showsReelsSafeArea = false; s.changed(); })()`);
+  await page.evaluate(`(() => { const s = ${ui}.studio; s.setEditing(false); s.changed(); })()`);
   const rows = [];
   let ok = true;
   for (const t of times) {
@@ -355,10 +337,6 @@ async function exported(page, L, prefix, source, name, { hideAt = null, times, r
     const n = Math.round(hideAt * src.fps);
     const last = diff(frame(file, n - 1), frame(source, n - 1)), first = diff(frame(file, n), frame(source, n)), end = diff(frame(file, src.frames - 2), frame(source, src.frames - 2));
     check('輸出', `[${L}] ${name}：出水前一格有 HUD，出水那一格起到片尾只有影片`, last.mean > first.mean * 2 && last.over > 1 && first.over < 0.3 && end.over < 0.3, `第 ${n - 1} 格差 ${last.mean}（>40：${last.over}%）；第 ${n} 格 ${first.mean}（${first.over}%）；片尾 ${end.mean}（${end.over}%）`);
-  }
-  if (reels) {
-    const n = Math.round(times[0] * src.fps), strip = diff(frame(file, n), frame(source, n), [0, 0.36, 0.012, 0.55]);
-    check('輸出', `[${L}] ${name}：輸出沒有安全區框線或橘色外框`, strip.mean < 3 && strip.over < 0.3, `左側邊緣與原片差 ${strip.mean}`);
   }
 }
 /** The same export in V11.1 and in this version (V2 switches off), alternating. */
@@ -396,14 +374,14 @@ const stretch = (page, t, pos) => page.evaluate(([t, pos]) => { const s = window
         await page.locator('#depthAppearancePanel .float-btn').scrollIntoViewIfNeeded(); await page.click('#depthAppearancePanel .float-btn'); await frames(page);
         const floating = () => page.evaluate(() => { const st = window.DepthStudioDepthUI.studio, c = document.getElementById('floatingCanvas'); const a = document.createElement('canvas'); a.width = c.width; a.height = c.height; const g = a.getContext('2d'), v = st.video;
           g.fillStyle = '#04131c'; g.fillRect(0, 0, a.width, a.height); const f = Math.max(a.width / v.videoWidth, a.height / v.videoHeight); g.drawImage(v, (a.width - v.videoWidth * f) / 2, (a.height - v.videoHeight * f) / 2, v.videoWidth * f, v.videoHeight * f);
-          const x = g.getImageData(0, 0, a.width, a.height).data, y = c.getContext('2d').getImageData(0, 0, a.width, a.height).data; let n = 0, strip = 0; for (let i = 0; i < x.length; i += 4) { const d = Math.abs(x[i] - y[i]) + Math.abs(x[i + 1] - y[i + 1]) + Math.abs(x[i + 2] - y[i + 2]) > 60; if (d) { n++; const p = i / 4; if (p % a.width < a.width * 0.04 && p / a.width > a.height * 0.36 && p / a.width < a.height * 0.5) strip++; } } return { n, strip }; });
+          const x = g.getImageData(0, 0, a.width, a.height).data, y = c.getContext('2d').getImageData(0, 0, a.width, a.height).data; let n = 0; for (let i = 0; i < x.length; i += 4) { const d = Math.abs(x[i] - y[i]) + Math.abs(x[i + 1] - y[i + 1]) + Math.abs(x[i + 2] - y[i + 2]) > 60; if (d) n++; } return { n }; });
         const shown = await floating(); await seek(page, 'depth', 10.5); const gone = await floating();
-        check('02', `[${L}] 浮動預覽同步隱藏；安全區不出現在浮動預覽`, shown.n > 500 && shown.strip === 0 && gone.n === 0, `出水前 HUD ${shown.n} 點、遮罩區 ${shown.strip} 點；出水後 ${gone.n} 點`);
+        check('02', `[${L}] 浮動預覽同步隱藏`, shown.n > 500 && gone.n === 0, `出水前 HUD ${shown.n} 點；出水後 ${gone.n} 點`);
         await page.click('#floatingClose');
       }
       await page.screenshot({ path: path.join(OUT, `screen_${layout}.png`) });
       await stretch(page, { scale: 0.8, rotation: 0, width: 0.62, height: 0.34 }, { x: 40, y: 60 });
-      await exported(page, L, 'depth', video, `r1_${layout}_1080p30`, { hideAt: 10, times: [3, 6.5], reels: true });
+      await exported(page, L, 'depth', video, `r1_${layout}_1080p30`, { hideAt: 10, times: [3, 6.5] });
       const saved = await setting(page, 'JSON.stringify([s.transforms.profileBlock, s.hidesAfterSurfacing])');
       await page.reload(); await page.waitForSelector('#depthMode', { state: 'visible' });
       check('相容', `[${L}] 重新開啟網頁後寬高與開關保留`, (await setting(page, 'JSON.stringify([s.transforms.profileBlock, s.hidesAfterSurfacing])')) === saved, saved);
@@ -431,8 +409,7 @@ const stretch = (page, t, pos) => page.evaluate(([t, pos]) => { const s = window
     await page.click('#depthManual [data-manual=surface] button:text-is("+0.1 秒")');
     check('02', '調整「回到水面」後出水時間立即更新', moved.includes('00:02.900') && (await page.textContent('#depthSurfacingTime')).includes('00:03.000'), moved);
     await stretch(page, { scale: 0.7, rotation: 270, width: 1.4, height: 0.24 }, { x: 45, y: 45 });
-    await page.evaluate(`${D}.studio.setSetting('showsReelsSafeArea', true)`);
-    await exported(page, '電腦版', 'depth', k4, 'r2_4K30_manual_rotated', { hideAt: 3, times: [1, 2.5], reels: true });
+    await exported(page, '電腦版', 'depth', k4, 'r2_4K30_manual_rotated', { hideAt: 3, times: [1, 2.5] });
     check('回歸', '沒有 JavaScript 錯誤（4K）', page.errors.length === 0, page.errors.slice(0, 2).join(' | '));
     await context.close();
     }
@@ -445,8 +422,6 @@ const stretch = (page, t, pos) => page.evaluate(([t, pos]) => { const s = window
     const t1 = await page.textContent('#depthSurfacingTime');
     await page.fill('#depthDelayInput', '-3'); await page.click('#depthDelayApply');
     check('02', '改變同步偏移後出水時間跟著移動', t1.includes('00:05.500') && (await page.textContent('#depthSurfacingTime')).includes('00:06.000'), `${t1} → ${await page.textContent('#depthSurfacingTime')}`);
-    await page.evaluate(`${D}.studio.setSetting('showsReelsSafeArea', true)`); await frames(page);
-    check('03', '16:9 原始版型：不畫安全區、顯示提示', await page.isVisible('#depthReelsRatioHint') && !(await page.getAttribute('#depthHudCanvas', 'aria-label')).includes('安全區'));
     await stretch(page, { scale: 1.1, rotation: 0, width: 0.5, height: 0.5 }, { x: 35, y: 60 });
     // 6.0 s is between two 59.94 fps frames: the first frame at or after it is 360 (6.006 s).
     await exported(page, '電腦版', 'depth', wide, 'r2_16x9_5994', { hideAt: 360 / (60000 / 1001), times: [2, 5] });
@@ -470,7 +445,7 @@ const stretch = (page, t, pos) => page.evaluate(([t, pos]) => { const s = window
     await seek(page, 'pool', 2);
     check('01', '泳池模式沒有曲線手柄（只有深度曲線可調寬高）', (await page.$$('#poolStage .resize-handle')).length === 0);
     await item03(page, '手機版', 'pool');
-    await exported(page, '手機版', 'pool', tall, 'r2_pool', { times: [2], reels: true });
+    await exported(page, '手機版', 'pool', tall, 'r2_pool', { times: [2] });
     check('回歸', '沒有 JavaScript 錯誤（泳池）', page.errors.length === 0, page.errors.slice(0, 2).join(' | '));
     await context.close();
     }

@@ -750,52 +750,6 @@
       const o = this.screen({ x: size.w / 2 * handle.dx, y: size.h / 2 * handle.dy }, degrees);
       return { x: center.x + o.x, y: center.y + o.y };
     },
-    corners(center, size, degrees) {
-      return ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'].map((id) => this.point(this.handle(id), center, size, degrees));
-    },
-  };
-
-  /* ---------------- 1.9 Reels safe area (ReelsSafeArea.swift) ---------------- */
-  /**
-   * App 1.9.2: the safe area is the whole 9:16 picture — a field only has to stay on the 9:16 screen.
-   * No room is kept for Instagram's own title, buttons or caption (1.9.0 / 1.9.1 did).
-   * An editing aid only: never in the export.
-   */
-  const ReelsSafeArea = {
-    ratio: 9 / 16,
-    title: '顯示 Reels 安全區', warningColor: 'rgb(255,148,26)',
-    otherRatioHint: 'Reels 安全區適用 9:16 直式畫面；請把輸出版型選為 9:16 或使用直式影片。不會自動裁切或改變輸出尺寸。',
-    help: '以細框標示 Reels 的 9:16 畫面範圍；有欄位超出畫面外時，以橘色外框提醒，仍可自由拖曳。只在編輯時顯示，不會輸出到影片。',
-    /** True for a 9:16 frame (within 1 %). */
-    applies(ratio) { return Number.isFinite(ratio) && Math.abs(ratio - this.ratio) <= this.ratio * 0.01; },
-    /** The safe area of a 9:16 frame: all of it. */
-    rect(w, h) { return { x: 0, y: 0, w, h }; },
-    /** True when the whole rotated box is on the screen (half a point of slack; `slack` in pixels). */
-    contains(center, size, degrees, w, h, slack = 0.5) {
-      const r = this.rect(w, h);
-      return HUDResize.corners(center, size, degrees).every((p) => p.x >= r.x - slack && p.x <= r.x + r.w + slack && p.y >= r.y - slack && p.y <= r.y + r.h + slack);
-    },
-    /** Boxes from `placeField` that are not completely inside. */
-    outside(boxes, w, h, slack) {
-      return boxes.filter((b) => !this.contains({ x: b.cx, y: b.cy }, { w: b.halfW * 2 * b.k, h: b.halfH * 2 * b.k }, b.angle * 180 / Math.PI, w, h, slack));
-    },
-    /** The thin frame just inside the edge of the picture (`s`: canvas pixels per CSS px). */
-    drawGuide(ctx, w, h, s) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.5 * s; ctx.setLineDash([5 * s, 3 * s]); ctx.strokeRect(s, s, w - 2 * s, h - 2 * s);
-      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = font(600, 9 * s, 'standard'); ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-      ctx.fillText('Reels 安全區', w / 2, 6 * s);
-      ctx.restore();
-    },
-    drawWarnings(ctx, boxes, s) {
-      for (const b of boxes) {
-        ctx.save();
-        ctx.translate(b.cx, b.cy); ctx.rotate(b.angle);
-        ctx.strokeStyle = this.warningColor; ctx.lineWidth = 1.5 * s;
-        ctx.strokeRect(-b.halfW * b.k, -b.halfH * b.k, b.halfW * 2 * b.k, b.halfH * 2 * b.k);
-        ctx.restore();
-      }
-    },
   };
 
   /**
@@ -830,6 +784,6 @@
     clock, durationText, progressLabel, ExportNaming, readJSON, writeJSON, removeKey, makeSettingsModel,
     makeCanvas, textWidth, fontMetrics, fillTracked, renderField, renderText, renderLabeledText, renderIdentity, renderGraphic, dropShadowSpec,
     FieldCache, releaseCanvas, placeField, line, dot, label, drawEditorMarks, hitTest, hasLetterSpacing,
-    RESIZE_HANDLES, HUDResize, ReelsSafeArea,
+    RESIZE_HANDLES, HUDResize,
   };
 });

@@ -1,4 +1,4 @@
-// iOS 1.9.0 parity (DepthStudio-Claude-V2): depth chart width / height, 出水後隱藏所有數據, Reels 安全區.
+// iOS 1.9.0 parity (DepthStudio-Claude-V2): depth chart width / height, 出水後隱藏所有數據.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -9,7 +9,7 @@ const H = require('../hud-engine.js');
 const P = require('../pool-timeline.js');
 const D = require('../depth-core.js');
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} ≉ ${b}`);
-const B = D.DepthProfileBox, R = H.HUDResize, S = D.DiveSurfacing, A = H.ReelsSafeArea;
+const B = D.DepthProfileBox, R = H.HUDResize, S = D.DiveSurfacing;
 const wide = { w: 10000, h: 10000 }, tiny = { w: 1, h: 1 };
 const drag = (handle, start, point, t, frame, font = 1) => D.DepthProfileResize.apply(R, R.handle(handle), start, point, t, frame, font);
 
@@ -70,7 +70,7 @@ test('01 old settings open at the old size; only the chart keeps a width / heigh
   assert.deepEqual(old.transforms.tempValue, { scale: 1, rotation: 0 });
   const box = B.size(old.transforms.profileBlock, 1080, 1920);
   close(box.w, 1080 * 0.91); close(box.h, 1920 * 0.18);
-  assert.equal(old.hidesAfterSurfacing, false); assert.equal(old.showsReelsSafeArea, false);
+  assert.equal(old.hidesAfterSurfacing, false);
   const wideOne = m.merge({ transforms: { profileBlock: { scale: 1, rotation: 0, width: 99, height: 0.0001 } } });
   close(wideOne.transforms.profileBlock.width, 2.73); close(wideOne.transforms.profileBlock.height, 0.09);
   assert.equal(m.merge({ transforms: { profileBlock: { scale: 1, rotation: 0, width: null, height: 'x' } } }).transforms.profileBlock.width, undefined);
@@ -119,30 +119,19 @@ test('02 frames: hidden from 72.000 s on at 30 fps, through the sync offset', ()
   assert.equal(S.clock(72), '01:12.000'); assert.equal(S.clock(36.0004), '00:36.000'); assert.equal(S.clock(-1.5), '−00:01.500');
 });
 
-test('03 Reels safe area: the whole 9:16 picture; only what sticks out of it is marked', () => {
-  assert.deepEqual(A.rect(1080, 1920), { x: 0, y: 0, w: 1080, h: 1920 });
-  assert.equal(A.applies(1080 / 1920), true); assert.equal(A.applies(2160 / 3840), true); assert.equal(A.applies(606 / 1080), true);
-  for (const x of [1, 4 / 5, 16 / 9, 3 / 4, NaN]) assert.equal(A.applies(x), false);
-  const inside = (x, y, w, h, deg = 0) => A.contains({ x, y }, { w, h }, deg, 1080, 1920);
-  assert.equal(inside(540, 960, 1080, 1920), true);  // the whole picture
-  assert.equal(inside(960, 1700, 200, 100), true);   // where Instagram has its buttons: allowed
-  assert.equal(inside(100, 50, 200, 100), true);     // touching the top left corner
-  assert.equal(inside(98, 50, 200, 100), false);     // 2 px outside: left, right, top, bottom
-  assert.equal(inside(982, 700, 200, 100), false);
-  assert.equal(inside(500, 48, 200, 100), false);
-  assert.equal(inside(500, 1872, 200, 100), false);
-  assert.equal(inside(500, 60, 300, 100), true); assert.equal(inside(500, 60, 300, 100, 90), false); // 300 tall when turned
-  const out = A.outside([{ id: 'a', cx: 980, cy: 1800, angle: 0, k: 2, halfW: 50, halfH: 20 }, { id: 'b', cx: 1000, cy: 1240, angle: 0, k: 2, halfW: 50, halfH: 20 }], 1080, 1920);
-  assert.deepEqual(out.map((b) => b.id), ['b']);
+test('02 the switch is saved, default off', () => {
+  const m = H.makeSettingsModel(D.HUD_SCHEMA);
+  assert.equal(m.builtIn().hidesAfterSurfacing, false);
+  m.save(m.merge({ hidesAfterSurfacing: true })); assert.equal(m.load().hidesAfterSurfacing, true);
 });
 
-test('03 the switch is saved in both modes, default off', () => {
+test('V11.4 the Reels safe area is removed: old settings with it on open unchanged, without the key', () => {
+  assert.equal(H.ReelsSafeArea, undefined);
   for (const schema of [D.HUD_SCHEMA, P.HUD_SCHEMA]) {
-    const m = H.makeSettingsModel(schema);
-    assert.equal(m.builtIn().showsReelsSafeArea, false);
-    assert.equal(m.merge({ showsReelsSafeArea: 'yes' }).showsReelsSafeArea, false);
-    m.save(m.merge({ showsReelsSafeArea: true })); assert.equal(m.load().showsReelsSafeArea, true);
+    const m = H.makeSettingsModel(schema), id = schema === D.HUD_SCHEMA ? 'depthValue' : 'distanceValue';
+    const mine = { positions: { [id]: { x: 31, y: 42 } }, transforms: { profileBlock: { scale: 1.1, rotation: 15 } }, fontScale: 1.05 };
+    const opened = m.merge({ ...mine, showsReelsSafeArea: true });
+    assert.deepEqual(opened, m.merge(mine)); assert.equal('showsReelsSafeArea' in opened, false);
+    m.save(opened); assert.deepEqual(m.load(), opened);
   }
-  const m = H.makeSettingsModel(D.HUD_SCHEMA);
-  assert.equal(m.merge({ hidesAfterSurfacing: true }).hidesAfterSurfacing, true);
 });

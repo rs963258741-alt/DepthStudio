@@ -60,14 +60,13 @@
       tempValue: { x: 82, y: 18 }, speedValue: { x: 82, y: 74 }, profileBlock: { x: 50, y: 89 }, depthGauge: { x: 86, y: 46 },
     },
     visibility: { identityGroup: true, depthValue: true, elapsedValue: true, tempValue: true, speedValue: true, profileBlock: true, depthGauge: true },
-    extraDefaults: { displayName: 'name', country: 'chinesetaipei', divingType: 'CWTB', gaugeMirrored: false, hidesAfterSurfacing: false, showsReelsSafeArea: false },
+    extraDefaults: { displayName: 'name', country: 'chinesetaipei', divingType: 'CWTB', gaugeMirrored: false, hidesAfterSurfacing: false },
     sanitizeExtra(r, src) {
       r.displayName = typeof src.displayName === 'string' ? Array.from(src.displayName).slice(0, 30).join('') : 'name';
       r.country = COUNTRIES.includes(src.country) ? src.country : 'chinesetaipei';
       r.divingType = DIVE_TYPES.includes(src.divingType) ? src.divingType : 'CWTB';
       r.gaugeMirrored = src.gaugeMirrored === true; // 1.8 「左右鏡像」
       r.hidesAfterSurfacing = src.hidesAfterSurfacing === true; // 1.9 「出水後隱藏所有數據」
-      r.showsReelsSafeArea = src.showsReelsSafeArea === true; // 1.9 「顯示 Reels 安全區」
     },
     /** 1.9: only the depth chart keeps its own width / height, within their limits. */
     sanitizeTransform(id, r, src) {

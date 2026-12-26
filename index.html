@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#07111b">
-<title>Depth Studio｜潛水影像 HUD 工作室 V11.3</title>
+<title>Depth Studio｜潛水影像 HUD 工作室 V11.4</title>
 <style>
 :root{--cyan:#3ddef7;--bg:#06101a;--card:#0b1620;--line:#1f4256;--muted:#8cb2bf;--text:#eaf7ff}
 *{box-sizing:border-box}
@@ -203,7 +203,7 @@ canvas,video,select,input{max-width:100%}
 </style>
 </head>
 <body>
-<header><div class="brand-wrap"><img class="brand-logo" src="assets/jiaoliu-logo.webp" alt="蕉流自潛"><div class="brand">DEPTH <span>STUDIO</span></div></div><div class="header-right"><button class="mode-switch" id="modeSwitch" type="button" hidden aria-label="切換潛水模式">⇄ <span id="modeSwitchLabel">深度潛水</span></button><button class="layout-switch" id="layoutToggle" type="button" aria-label="切換電腦版／手機版版型">版型：<b id="layoutLabel">電腦版</b></button><button class="icon-btn" id="helpToggle" type="button" aria-label="顯示說明" aria-pressed="false">?</button><div class="tag" id="headerTag">WEB · DESKTOP STUDIO V11.3</div></div></header>
+<header><div class="brand-wrap"><img class="brand-logo" src="assets/jiaoliu-logo.webp" alt="蕉流自潛"><div class="brand">DEPTH <span>STUDIO</span></div></div><div class="header-right"><button class="mode-switch" id="modeSwitch" type="button" hidden aria-label="切換潛水模式">⇄ <span id="modeSwitchLabel">深度潛水</span></button><button class="layout-switch" id="layoutToggle" type="button" aria-label="切換電腦版／手機版版型">版型：<b id="layoutLabel">電腦版</b></button><button class="icon-btn" id="helpToggle" type="button" aria-label="顯示說明" aria-pressed="false">?</button><div class="tag" id="headerTag">WEB · DESKTOP STUDIO V11.4</div></div></header>
 <section class="mode-select" id="modeSelect" aria-labelledby="modeSelectTitle">
 <h1 id="modeSelectTitle">選擇潛水模式</h1>
 <p class="sub">兩種模式使用不同的數據與 HUD 介面。進入後可從右上角的模式按鈕回到這裡。網頁版與 iPhone App 功能相同，介面依電腦全螢幕操作設計。</p>
@@ -240,7 +240,7 @@ canvas,video,select,input{max-width:100%}
     $('poolMode').hidden = valid !== 'pool';
     $('modeSwitch').hidden = !valid;
     if (valid) $('modeSwitchLabel').textContent = TITLES[valid];
-    $('headerTag').textContent = valid === 'pool' ? 'POOL · DYNAMIC APNEA · V11.3' : valid === 'depth' ? 'DEPTH · OPEN WATER · V11.3' : 'WEB · DESKTOP STUDIO V11.3';
+    $('headerTag').textContent = valid === 'pool' ? 'POOL · DYNAMIC APNEA · V11.4' : valid === 'depth' ? 'DEPTH · OPEN WATER · V11.4' : 'WEB · DESKTOP STUDIO V11.4';
     window.DepthStudioDepthUI.setActive(valid === 'depth');
     window.DepthStudioPoolUI.setActive(valid === 'pool');
     window.scrollTo(0, 0);
