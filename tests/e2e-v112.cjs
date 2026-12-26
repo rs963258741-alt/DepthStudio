@@ -1,5 +1,5 @@
 /*
- * Depth Studio Web V11.2 — checks of the three DepthStudio-Claude-V2 items and what they touch:
+ * Depth Studio Web V11.2／V11.3 — checks of the three DepthStudio-Claude-V2 items and what they touch:
  * 01 depth chart width / height, 02 出水後隱藏所有數據, 03 Reels 安全區.
  *
  *   python3 -m http.server 8765                         # this version (repository root)
@@ -290,39 +290,43 @@ async function item03(page, L, prefix = 'depth') {
   const ui = prefix === 'pool' ? P : D;
   const label = () => page.getAttribute(`#${prefix}HudCanvas`, 'aria-label');
   await page.click(`#${prefix}AspectRow .aspect[data-aspect=vertical916]`); await frames(page);
+  // The factory layout: every field is on the 9:16 picture.
+  await page.evaluate(`(() => { const s = ${ui}.studio; s.keep = JSON.stringify([s.settings.positions, s.settings.transforms]); const f = s.model.builtIn(); s.settings.positions = f.positions; s.settings.transforms = f.transforms; s.changed(); })()`);
+  await frames(page);
   const positions = await page.evaluate(`JSON.stringify(${ui}.studio.settings.positions)`);
   const off = await label();
   await page.locator(`#${prefix}ReelsSafeArea`).scrollIntoViewIfNeeded();
   await page.click(`#${prefix}ReelsSafeArea`); await frames(page);
   const on = await label();
-  const out = await page.evaluate(`${ui}.studio.reelsOutside.map((b) => b.id)`);
-  check('03', `[${L}] ${prefix === 'pool' ? '泳池' : '深度'}：預設關閉；開啟後顯示安全區並標出超出的欄位`, !off.includes('安全區') && on.includes('Reels 安全區') && out.length > 0, `超出：${out.join('、')}`);
-  // The mask and an orange outline are really drawn; a field moved inside loses its outline.
-  const px = await page.evaluate((ui) => {
-    const st = window[ui.replace('window.', '')].studio, c = st.canvas, g = c.getContext('2d'), W = c.width, Hh = c.height;
-    const at = (x, y) => Array.from(g.getImageData(Math.round(x), Math.round(y), 1, 1).data);
-    const d = g.getImageData(0, 0, W, Hh).data; let orange = 0;
+  const state = () => page.evaluate((ui) => {
+    const st = window[ui.replace('window.', '')].studio, c = st.canvas, d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let orange = 0;
     for (let i = 0; i < d.length; i += 4) if (d[i] > 220 && d[i + 1] > 110 && d[i + 1] < 185 && d[i + 2] < 70 && d[i + 3] > 200) orange++;
-    // The guide alone on an empty canvas: masked exactly where the L is not (2 px around its lines and the title left out).
-    const a = document.createElement('canvas'); a.width = 1080; a.height = 1920; const q = a.getContext('2d'); window.DSHud.ReelsSafeArea.drawGuide(q, 1080, 1920, 1);
-    const m = q.getImageData(0, 0, 1080, 1920).data; let wrong = 0, points = 0;
-    for (let y = 3; y < 1920; y += 7) for (let x = 3; x < 1080; x += 7) {
-      if ([70, 880, 1025].some((v) => Math.abs(x - v) < 3) || [250, 860, 1500].some((v) => Math.abs(y - v) < 3) || (x < 170 && y > 249 && y < 275)) continue;
-      const free = x > 70 && x < 1025 && y > 250 && y < 1500 && !(x > 880 && y > 860); points++;
-      if ((m[(y * 1080 + x) * 4 + 3] === 0) !== free) wrong++;
-    }
-    return { mask: at(W * 0.03, Hh * 0.4), wrong, points, orange };
+    return { out: st.reelsOutside.map((b) => b.id), drawn: st.boxes.length, orange };
   }, ui);
-  check('03', `[${L}] 安全區外有半透明遮罩（L 形：右下按鈕欄有遮罩、右上沒有）、超出欄位有橘色外框`, near(px.mask[3], 107, 3) && px.wrong === 0 && px.points > 30000 && px.orange > 100, `遮罩 alpha ${px.mask[3]}/255，${px.points} 個取樣點 ${px.wrong} 個不符；橘色 ${px.orange} 點`);
+  const first = await state();
+  check('03', `[${L}] ${prefix === 'pool' ? '泳池' : '深度'}：預設關閉；開啟後預設版面沒有任何欄位被標示超出`, !off.includes('安全區') && on.includes('Reels 安全區') && first.out.length === 0 && first.orange === 0 && first.drawn >= 5, `${first.drawn} 個欄位、超出 ${first.out.join('、') || '0'}`);
+  // The guide alone on an empty canvas: a frame at the edge and its title, nothing (no mask) inside.
+  const guide = await page.evaluate(() => {
+    const a = document.createElement('canvas'); a.width = 1080; a.height = 1920; const q = a.getContext('2d'); window.DSHud.ReelsSafeArea.drawGuide(q, 1080, 1920, 1);
+    const m = q.getImageData(0, 0, 1080, 1920).data; let edge = 0, inner = 0;
+    for (let y = 0; y < 1920; y++) for (let x = 0; x < 1080; x++) if (m[(y * 1080 + x) * 4 + 3]) { if (x < 3 || y < 3 || x > 1076 || y > 1916) edge++; else if (y > 20) inner++; }
+    return { edge, inner };
+  });
+  check('03', `[${L}] 框線在 9:16 畫面邊緣，畫面內沒有遮罩`, guide.edge > 3000 && guide.inner === 0, `邊緣 ${guide.edge} 點、畫面內 ${guide.inner} 點`);
   await page.locator(`#${prefix}Stage`).screenshot({ path: path.join(OUT, `reels_${prefix}_${page.layout}.png`) });
   const id = prefix === 'pool' ? 'distanceValue' : 'depthValue';
-  await page.evaluate(([ui, id]) => { const s = window[ui.replace('window.', '')].studio; s.keep = { ...s.settings.positions[id] }; s.settings.positions[id] = { x: 45, y: 35 }; s.changed(); }, [ui, id]); await frames(page);
-  const inside = await page.evaluate(`!${ui}.studio.reelsOutside.some((b) => b.id === '${id}')`);
-  await page.evaluate(([ui, id]) => { const s = window[ui.replace('window.', '')].studio; s.settings.positions[id] = s.keep; s.changed(); }, [ui, id]); await frames(page);
-  check('03', `[${L}] 移進安全區後橘色外框消失；開關不改任何欄位位置`, inside && (await page.evaluate(`JSON.stringify(${ui}.studio.settings.positions)`)) === positions);
+  const move = async (x, y) => { await page.evaluate(([ui, id, p]) => { const s = window[ui.replace('window.', '')].studio; s.settings.positions[id] = p; s.changed(); }, [ui, id, { x, y }]); await frames(page); return state(); };
+  const edges = [await move(97, 45), await move(45, 1), await move(45, 99), await move(3, 45)];
+  await page.locator(`#${prefix}Stage`).screenshot({ path: path.join(OUT, `reels_${prefix}_${page.layout}_outside.png`) });
+  check('03', `[${L}] 移到右、上、下、左邊緣外都出現橘色外框（只標示該欄位）`, edges.every((e) => e.out.length === 1 && e.out[0] === id && e.orange > 60), edges.map((e) => `${e.orange} 點`).join('／'));
+  const corner = await move(80, 78); // the lower right, where Instagram has its buttons
+  check('03', `[${L}] 仍在畫面內（包含右下角按鈕的位置）就不標示`, corner.out.length === 0 && corner.orange === 0);
+  await page.evaluate(([ui, id, p]) => { const s = window[ui.replace('window.', '')].studio; s.settings.positions[id] = JSON.parse(p)[id]; s.changed(); }, [ui, id, positions]);
+  check('03', `[${L}] 開關不改任何欄位位置`, (await page.evaluate(`JSON.stringify(${ui}.studio.settings.positions)`)) === positions);
   await page.click(`#${prefix}AspectRow .aspect[data-aspect=square]`); await frames(page);
   check('03', `[${L}] 1:1 版型：不畫安全區、顯示提示`, !(await label()).includes('安全區') && await page.isVisible(`#${prefix}ReelsRatioHint`), await page.textContent(`#${prefix}ReelsRatioHint`));
   await page.click(`#${prefix}AspectRow .aspect[data-aspect=vertical916]`); await frames(page);
+  await page.evaluate(`(() => { const s = ${ui}.studio, k = JSON.parse(s.keep); s.settings.positions = k[0]; s.settings.transforms = k[1]; s.changed(); })()`); await frames(page);
 }
 
 /* ---------- export against the preview ---------- */
@@ -353,8 +357,8 @@ async function exported(page, L, prefix, source, name, { hideAt = null, times, r
     check('輸出', `[${L}] ${name}：出水前一格有 HUD，出水那一格起到片尾只有影片`, last.mean > first.mean * 2 && last.over > 1 && first.over < 0.3 && end.over < 0.3, `第 ${n - 1} 格差 ${last.mean}（>40：${last.over}%）；第 ${n} 格 ${first.mean}（${first.over}%）；片尾 ${end.mean}（${end.over}%）`);
   }
   if (reels) {
-    const n = Math.round(times[0] * src.fps), strip = diff(frame(file, n), frame(source, n), [0, 0.36, 0.05, 0.55]);
-    check('輸出', `[${L}] ${name}：輸出沒有安全區遮罩、框線或橘色外框`, strip.mean < 3 && strip.over < 0.3, `左側遮罩範圍與原片差 ${strip.mean}`);
+    const n = Math.round(times[0] * src.fps), strip = diff(frame(file, n), frame(source, n), [0, 0.36, 0.012, 0.55]);
+    check('輸出', `[${L}] ${name}：輸出沒有安全區框線或橘色外框`, strip.mean < 3 && strip.over < 0.3, `左側邊緣與原片差 ${strip.mean}`);
   }
 }
 /** The same export in V11.1 and in this version (V2 switches off), alternating. */

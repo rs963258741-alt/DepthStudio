@@ -757,55 +757,34 @@
 
   /* ---------------- 1.9 Reels safe area (ReelsSafeArea.swift) ---------------- */
   /**
-   * What Instagram covers on an ordinary (not ad) 9:16 Reel, in pixels of a 1080×1920 frame. The free
-   * area is an L: the like / comment / share buttons only start about halfway down, so the upper part
-   * is almost the full width. The strictest of the measured layouts (none is published by Instagram;
-   * Meta's 14 % / 35 % / 6 % rectangle is its rule for ads). `left` and `right` also cover the sides a
-   * taller phone crops. An editing aid only: never in the export. Same numbers in all three apps.
+   * App 1.9.2: the safe area is the whole 9:16 picture — a field only has to stay on the 9:16 screen.
+   * No room is kept for Instagram's own title, buttons or caption (1.9.0 / 1.9.1 did).
+   * An editing aid only: never in the export.
    */
   const ReelsSafeArea = {
-    top: 250 / 1920, bottom: 420 / 1920, left: 70 / 1080, right: 55 / 1080, ratio: 9 / 16,
-    rail: 200 / 1080, railTop: 860 / 1920,
+    ratio: 9 / 16,
     title: '顯示 Reels 安全區', warningColor: 'rgb(255,148,26)',
     otherRatioHint: 'Reels 安全區適用 9:16 直式畫面；請把輸出版型選為 9:16 或使用直式影片。不會自動裁切或改變輸出尺寸。',
-    help: '依 Instagram Reels 一般貼文的 9:16 畫面標示不會被介面遮住的範圍：避開頂部標題、底部帳號與說明文字，以及右下方的按讚、留言、分享按鈕（所以是 L 形）。超出的欄位以橘色外框提醒，仍可自由拖曳。只在編輯時顯示，不會輸出到影片。',
+    help: '以細框標示 Reels 的 9:16 畫面範圍；有欄位超出畫面外時，以橘色外框提醒，仍可自由拖曳。只在編輯時顯示，不會輸出到影片。',
     /** True for a 9:16 frame (within 1 %). */
     applies(ratio) { return Number.isFinite(ratio) && Math.abs(ratio - this.ratio) <= this.ratio * 0.01; },
-    /** The outer rectangle; the button column (`notch`) is cut out of its lower right corner. */
-    rect(w, h) { return { x: w * this.left, y: h * this.top, w: w * (1 - this.left - this.right), h: h * (1 - this.top - this.bottom) }; },
-    /** The inner corner of the L: right of `x` and below `y` are Instagram's buttons. */
-    notch(w, h) { return { x: w * (1 - this.rail), y: h * this.railTop }; },
-    /** The L's six corners, clockwise from the top left. */
-    outline(w, h) {
-      const r = this.rect(w, h), n = this.notch(w, h), right = r.x + r.w, bottom = r.y + r.h;
-      return [[r.x, r.y], [right, r.y], [right, n.y], [n.x, n.y], [n.x, bottom], [r.x, bottom]].map(([x, y]) => ({ x, y }));
-    },
-    /** True when the whole rotated box is inside the L (half a point of slack; `slack` in pixels). */
+    /** The safe area of a 9:16 frame: all of it. */
+    rect(w, h) { return { x: 0, y: 0, w, h }; },
+    /** True when the whole rotated box is on the screen (half a point of slack; `slack` in pixels). */
     contains(center, size, degrees, w, h, slack = 0.5) {
-      const r = this.rect(w, h), n = this.notch(w, h), c = HUDResize.corners(center, size, degrees);
-      if (!c.every((p) => p.x >= r.x - slack && p.x <= r.x + r.w + slack && p.y >= r.y - slack && p.y <= r.y + r.h + slack)) return false;
-      // The part of the box right of the notch (its corners, and where its edges cross) must be above it.
-      const x = n.x + slack, y = n.y + slack;
-      return c.every((p, i) => {
-        const q = c[(i + 1) % 4];
-        if (p.x > x && p.y > y) return false;
-        return (p.x > x) === (q.x > x) || p.y + (q.y - p.y) * (x - p.x) / (q.x - p.x) <= y;
-      });
+      const r = this.rect(w, h);
+      return HUDResize.corners(center, size, degrees).every((p) => p.x >= r.x - slack && p.x <= r.x + r.w + slack && p.y >= r.y - slack && p.y <= r.y + r.h + slack);
     },
     /** Boxes from `placeField` that are not completely inside. */
     outside(boxes, w, h, slack) {
       return boxes.filter((b) => !this.contains({ x: b.cx, y: b.cy }, { w: b.halfW * 2 * b.k, h: b.halfH * 2 * b.k }, b.angle * 180 / Math.PI, w, h, slack));
     },
-    /** The thin frame with a translucent mask outside it (`s`: canvas pixels per CSS px). */
+    /** The thin frame just inside the edge of the picture (`s`: canvas pixels per CSS px). */
     drawGuide(ctx, w, h, s) {
-      const r = this.rect(w, h), shape = this.outline(w, h);
-      const trace = () => { shape.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); };
       ctx.save();
-      ctx.beginPath(); ctx.rect(0, 0, w, h); trace();
-      ctx.fillStyle = 'rgba(0,0,0,0.42)'; ctx.fill('evenodd');
-      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = s; ctx.setLineDash([5 * s, 3 * s]); ctx.beginPath(); trace(); ctx.stroke();
-      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = font(600, 9 * s, 'standard'); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-      ctx.fillText('Reels 安全區', r.x + 6 * s, r.y + 4 * s);
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.5 * s; ctx.setLineDash([5 * s, 3 * s]); ctx.strokeRect(s, s, w - 2 * s, h - 2 * s);
+      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = font(600, 9 * s, 'standard'); ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillText('Reels 安全區', w / 2, 6 * s);
       ctx.restore();
     },
     drawWarnings(ctx, boxes, s) {

@@ -119,46 +119,21 @@ test('02 frames: hidden from 72.000 s on at 30 fps, through the sync offset', ()
   assert.equal(S.clock(72), '01:12.000'); assert.equal(S.clock(36.0004), '00:36.000'); assert.equal(S.clock(-1.5), '−00:01.500');
 });
 
-test('03 Reels safe area: the L of an ordinary Reel (buttons only on the lower right); 9:16 only', () => {
-  const r = A.rect(1080, 1920), n = A.notch(1080, 1920);
-  close(r.x, 70, 1e-9); close(r.x + r.w, 1025, 1e-9); close(r.y, 250, 1e-9); close(r.y + r.h, 1500, 1e-9);
-  close(n.x, 880, 1e-9); close(n.y, 860, 1e-9);
-  assert.deepEqual(A.outline(1080, 1920).map((p) => [Math.round(p.x), Math.round(p.y)]), [[70, 250], [1025, 250], [1025, 860], [880, 860], [880, 1500], [70, 1500]]);
-  assert.deepEqual(A.outline(2160, 3840).map((p) => Math.round(p.x)), [140, 2050, 2050, 1760, 1760, 140]); // same place at 4K
+test('03 Reels safe area: the whole 9:16 picture; only what sticks out of it is marked', () => {
+  assert.deepEqual(A.rect(1080, 1920), { x: 0, y: 0, w: 1080, h: 1920 });
   assert.equal(A.applies(1080 / 1920), true); assert.equal(A.applies(2160 / 3840), true); assert.equal(A.applies(606 / 1080), true);
   for (const x of [1, 4 / 5, 16 / 9, 3 / 4, NaN]) assert.equal(A.applies(x), false);
   const inside = (x, y, w, h, deg = 0) => A.contains({ x, y }, { w, h }, deg, 1080, 1920);
-  assert.equal(inside(547.5, 555, 955, 610), true);   // the whole upper part
-  assert.equal(inside(475, 875, 810, 1250), true);    // the whole left part
-  assert.equal(inside(547.5, 875, 955, 1250), false); // the outer rectangle reaches under the buttons
-  assert.equal(inside(960, 700, 100, 50), true);      // right side above the buttons
-  assert.equal(inside(960, 900, 100, 50), false);     // on the buttons
-  assert.equal(inside(960, 840, 100, 50), false);     // half on them
-  assert.equal(inside(500, 1460, 100, 60), true); assert.equal(inside(500, 1480, 100, 60), false);
-  assert.equal(inside(500, 330, 300, 100), true); assert.equal(inside(500, 330, 300, 100, 90), false); // 300 tall when turned
-  assert.equal(inside(840, 900, 300, 60, 45), false); // no corner on the buttons' corner, but an edge crosses it
-  const out = A.outside([{ id: 'a', cx: 500, cy: 700, angle: 0, k: 2, halfW: 50, halfH: 20 }, { id: 'b', cx: 900, cy: 1240, angle: 0, k: 2, halfW: 50, halfH: 20 }], 1080, 1920);
+  assert.equal(inside(540, 960, 1080, 1920), true);  // the whole picture
+  assert.equal(inside(960, 1700, 200, 100), true);   // where Instagram has its buttons: allowed
+  assert.equal(inside(100, 50, 200, 100), true);     // touching the top left corner
+  assert.equal(inside(98, 50, 200, 100), false);     // 2 px outside: left, right, top, bottom
+  assert.equal(inside(982, 700, 200, 100), false);
+  assert.equal(inside(500, 48, 200, 100), false);
+  assert.equal(inside(500, 1872, 200, 100), false);
+  assert.equal(inside(500, 60, 300, 100), true); assert.equal(inside(500, 60, 300, 100, 90), false); // 300 tall when turned
+  const out = A.outside([{ id: 'a', cx: 980, cy: 1800, angle: 0, k: 2, halfW: 50, halfH: 20 }, { id: 'b', cx: 1000, cy: 1240, angle: 0, k: 2, halfW: 50, halfH: 20 }], 1080, 1920);
   assert.deepEqual(out.map((b) => b.id), ['b']);
-});
-
-test('03 the check agrees with sampling every rotated box point by point', () => {
-  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  const free = (x, y) => x >= 70 && x <= 1025 && y >= 250 && y <= 1500 && !(x > 880 && y > 860);
-  let yes = 0, no = 0;
-  for (let i = 0; i < 4000; i++) {
-    const c = { x: 60 + rnd() * 980, y: 240 + rnd() * 1280 }, size = { w: 20 + rnd() * 500, h: 20 + rnd() * 300 }, deg = rnd() * 360, a = deg * Math.PI / 180;
-    let ok = true, margin = Infinity;
-    for (let u = -20; u <= 20; u++) for (let v = -20; v <= 20; v++) {
-      const dx = size.w / 40 * u, dy = size.h / 40 * v, x = c.x + dx * Math.cos(a) - dy * Math.sin(a), y = c.y + dx * Math.sin(a) + dy * Math.cos(a);
-      if (!free(x, y)) ok = false;
-      margin = Math.min(margin, Math.hypot(x - 880, y - 860));
-    }
-    const got = A.contains(c, size, deg, 1080, 1920, 0);
-    if (got !== ok && margin < 15) continue; // the inner corner slips between two sample points
-    assert.equal(got, ok, JSON.stringify({ c, size, deg }));
-    if (ok) yes++; else no++;
-  }
-  assert.ok(yes > 300 && no > 300, `${yes} inside, ${no} outside`);
 });
 
 test('03 the switch is saved in both modes, default off', () => {
