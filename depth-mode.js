@@ -50,6 +50,17 @@
   const fieldCache = new H.FieldCache(160, 10e6);
   window.addEventListener('ds-canvas-pressure', () => fieldCache.clear());
 
+  /* ---------- 1.9 (V2 item 02): 出水後隱藏所有數據 ---------- */
+  let surfacingCache = { samples: null, time: null };
+  /** The surfacing in video time: the shown dive through the current sync, or the 「回到水面」 node; null when unknown. */
+  function surfacingTime() {
+    if (dataSource === 'manual') { const profile = manualProfile(); return profile ? profile.surface : null; }
+    if (surfacingCache.samples !== samples) surfacingCache = { samples, time: D.DiveSurfacing.logTime(samples) };
+    return surfacingCache.time === null ? null : surfacingCache.time + sync.delay;
+  }
+  /** From this video time on the whole HUD is hidden (preview and export); null: never. */
+  const hudHideTime = () => (studio.settings.hidesAfterSurfacing ? surfacingTime() : null);
+
   const maximumDepth = () => (Number.isFinite(record.maximumDepthMeters) ? record.maximumDepthMeters : Math.max(...samples.map((s) => s.d), 10));
   const deviceName = () => record.computerModel || 'DEPTH STUDIO';
 
@@ -97,10 +108,19 @@
       const reading = !src.interpolator ? null : (st.videoFile ? src.interpolator.reading(st.currentTime - src.delay) : src.interpolator.reading(11.8));
       return window.DepthHud.makeRenderer(st.settings, {
         samples: src.samples, samplesKey: src.samplesKey, maximumDepth: src.maximumDepth, deviceName: src.deviceName, reading, cache: fieldCache,
-        flag: flagImage(st.settings.country, () => st.requestDraw()), plan: src.plan, hiddenIds: src.hiddenIds,
+        flag: flagImage(st.settings.country, () => st.requestDraw()), plan: src.plan, hiddenIds: src.hiddenIds, maxChartPixels: 8e6,
       });
     },
-    onRefresh: () => renderGaugeOptions(),
+    hidesHud: (st) => !!st.videoFile && D.DiveSurfacing.hides(st.currentTime, hudHideTime()),
+    resizer: { id: D.DepthProfileBox.id, apply: (handle, transform, point, translation, frame, fontScale) => D.DepthProfileResize.apply(H.HUDResize, handle, transform, point, translation, frame, fontScale) },
+    extraSwitches: () => [
+      el('label', { class: 'toggle-row' }, el('input', { type: 'checkbox', id: 'depthHideAfterSurfacing', onchange: (e) => studio.setSetting('hidesAfterSurfacing', e.target.checked) }),
+        el('span', { text: D.DiveSurfacing.switchTitle })),
+      el('p', { class: 'sub tight help', text: D.DiveSurfacing.help }),
+      el('p', { class: 'sub tight', id: 'depthSurfacingTime', hidden: true }),
+      el('p', { class: 'warn-text', id: 'depthSurfacingUnknown', hidden: true, text: `⚠︎ ${D.DiveSurfacing.unknownMessage}` }),
+    ],
+    onRefresh: () => { renderGaugeOptions(); renderSurfacing(); },
     exportJob: () => exportJob(),
     afterExport: () => renderAll(),
   });
@@ -477,7 +497,18 @@
     const t = $('depthSyncTime');
     if (t) t.textContent = D.syncClock(studio.currentTime);
   }
+  /** 03: the surfacing the switch uses, or why there is none (the HUD then keeps showing). */
+  function renderSurfacing() {
+    const toggle = $('depthHideAfterSurfacing');
+    if (!toggle) return;
+    const on = !!studio.settings.hidesAfterSurfacing, time = on ? surfacingTime() : null;
+    toggle.checked = on;
+    $('depthSurfacingTime').hidden = time === null;
+    $('depthSurfacingTime').textContent = time === null ? '' : `出水時間：影片 ${D.DiveSurfacing.clock(time)}`;
+    $('depthSurfacingUnknown').hidden = !on || time !== null;
+  }
   function afterSync(full = true) {
+    renderSurfacing();
     if (full) renderSync();
     else { drawTimeline(); const v = $('depthDelayValue'); if (v) v.textContent = D.signedSeconds(sync.delay); }
     studio.requestDraw();
@@ -616,6 +647,7 @@
   }
   function refreshHud() {
     fieldCache.clear();
+    renderSurfacing();
     studio.exportBtn.disabled = !studio.videoFile || hudSource().samples.length < 2 || window.DSExport.isBusy();
     studio.requestDraw();
   }
@@ -747,6 +779,7 @@
     // Export fields are drawn at the output size (up to 4K): keep them within 40 MP and free them after the export.
     const exportCache = new H.FieldCache(200, 40e6);
     const maxD = src.maximumDepth;
+    const hideFrom = hudHideTime(); // 1.9: frames at or after the surfacing are the plain video
     const flag = flagImage(snapshot.country);
     errorMessage = null;
     renderStatus();
@@ -755,6 +788,7 @@
       dispose: () => exportCache.clear(),
       buildCache: () => ({}),
       draw: (ctx, W, Hh, time) => {
+        if (D.DiveSurfacing.hides(time, hideFrom)) return;
         const duration = studio.duration || Infinity;
         const diveStart = Math.max(0, samples[0].t + delay), diveEnd = Math.min(duration, samples[samples.length - 1].t + delay);
         let reading = null;
@@ -790,6 +824,7 @@
   window.DepthStudioDepthUI = {
     setActive(on) { studio.setActive(on); if (on) { renderSync(); } },
     studio, sync, get landmarks() { return lm; }, get samples() { return samples; }, get record() { return record; },
+    get surfacingTime() { return surfacingTime(); },
     importVideo, importLog, loadDemo, parseUDDF, exportJob, get sessionDives() { return sessionDives; }, selectDive,
   };
 })();

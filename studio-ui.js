@@ -79,7 +79,9 @@
     /**
      * opts: { prefix, model, settings, typeKey, typeTitle, typeOptions, identityNote, identityTitle,
      *         identitySubtitle, renderField(id, unit, k, style, ctx), previewReady(), exportJob(),
-     *         onStatus(text), onSettings(), emptyTitle, extraPreview }
+     *         onStatus(text), onSettings(), emptyTitle, extraPreview,
+     *         resizer: { id, apply(handle, transform, point, translation, frame, fontScale) } (1.9: the
+     *         item with its own width / height), hidesHud(studio) (1.9: this frame has no HUD) }
      */
     constructor(opts) {
       this.o = opts;
@@ -112,7 +114,10 @@
       this.canvas = el('canvas', { id: `${p}HudCanvas`, class: 'hud-canvas editing', 'aria-label': 'HUD 預覽' });
       this.empty = el('div', { class: 'stage-empty', id: `${p}Empty` },
         el('div', {}, el('div', { class: 'stage-icon', text: '◉' }), el('b', { text: this.o.emptyTitle }), el('p', { class: 'sub help', text: 'HUD 位置可先在畫面上調整' })));
-      this.stage = el('div', { class: 'stage', id: `${p}Stage` }, this.empty, this.video, this.canvas);
+      // 1.9: the eight handles of the depth chart (editing aid only; above the HUD, own touch areas).
+      this.handles = this.o.resizer ? H.RESIZE_HANDLES.map((h) => el('div', { class: `resize-handle${h.dx && h.dy ? ' corner' : ''}`, 'data-handle': h.id,
+        hidden: true, role: 'button', 'aria-label': `深度曲線 ${h.title}`, title: h.title }, el('i', {}))) : [];
+      this.stage = el('div', { class: 'stage', id: `${p}Stage` }, this.empty, this.video, this.canvas, ...this.handles);
       this.playBtn = el('button', { class: 'secondary', type: 'button', id: `${p}Play`, disabled: true, 'aria-label': '播放／暫停', onclick: () => this.togglePlay() }, '▶');
       this.seek = el('input', { type: 'range', id: `${p}Seek`, min: '0', max: '0.1', step: '0.001', value: '0', disabled: true, 'aria-label': '影片時間',
         oninput: (e) => this.seekTo(Number(e.target.value)) });
@@ -165,7 +170,7 @@
           el('div', { class: 'actions', style: 'margin-top:8px' },
             el('button', { type: 'button', class: 'secondary', id: `${p}RotateLeft`, onclick: () => this.setRotation(this.cur().rotation - 90, true) }, '逆時針 90°'),
             el('button', { type: 'button', class: 'secondary', id: `${p}RotateRight`, onclick: () => this.setRotation(this.cur().rotation + 90, true) }, '順時針 90°'),
-            el('button', { type: 'button', class: 'secondary', id: `${p}ResetItem`, onclick: () => this.updateTransform({ scale: 1, rotation: 0 }) }, '重設此項目')),
+            el('button', { type: 'button', class: 'secondary', id: `${p}ResetItem`, onclick: () => { this.settings.transforms[this.selected] = { scale: 1, rotation: 0 }; this.changed(); } }, '重設此項目')),
           el('div', { class: 'divider' }),
           this.styleTitle,
           el('div', { class: 'actions', style: 'align-items:center' }, el('label', { class: 'color-label', for: `${p}StyleColor` }, '字體顏色 ', this.colorInput), this.originalColorBtn),
@@ -174,11 +179,27 @@
             el('button', { type: 'button', class: 'secondary mini', id: `${p}StyleApplyAll`, onclick: () => this.applyStyleToAll() }, '套用到所有欄位'),
             this.styleResetBtn)),
         this.sOpacity.row, this.sFont.row, this.sOffset.row,
+        this.buildSwitches(),
         el('div', { class: 'actions' },
           el('button', { type: 'button', id: `${p}ResetLayout`, onclick: () => { this.settings = this.model.restoreDefaultPositions(this.settings); this.changed(); this.status(this.model.savedSlots().includes(1) ? '已恢復預設1 的位置、大小與角度。' : '所有 HUD 項目已恢復原廠位置、大小與角度。'); } }, '恢復預設位置'),
           el('button', { type: 'button', class: 'secondary', id: `${p}ResetAppearance`, onclick: () => this.resetAppearance() }, '重設外觀')),
         el('div', { class: 'actions', style: 'align-items:center' }, this.presetNote, this.clearPresetBtn),
         el('p', { class: 'snap-note help', text: '排版模式開啟時，直接拖曳預覽中的任一 HUD 欄位；位置會依畫面比例儲存，項目中心會吸附到畫面正中央（依目前版型）及其他可見欄位。' }));
+    }
+
+    /** 1.9: the global switches of 03 (the mode's own ones first, then the Reels safe area). */
+    buildSwitches() {
+      const p = this.o.prefix, R = H.ReelsSafeArea;
+      this.reelsToggle = el('input', { type: 'checkbox', id: `${p}ReelsSafeArea`, onchange: (e) => this.setSetting('showsReelsSafeArea', e.target.checked) });
+      this.reelsHint = el('p', { class: 'warn-text', id: `${p}ReelsRatioHint`, hidden: true, text: R.otherRatioHint });
+      return el('div', { class: 'switches', id: `${p}Switches` }, ...clean(this.o.extraSwitches ? this.o.extraSwitches() : null),
+        el('label', { class: 'toggle-row' }, this.reelsToggle, el('span', { text: R.title })),
+        el('p', { class: 'sub tight help', text: R.help }), this.reelsHint);
+    }
+    renderReels() {
+      if (!this.reelsToggle) return;
+      this.reelsToggle.checked = !!this.settings.showsReelsSafeArea;
+      this.reelsHint.hidden = !this.settings.showsReelsSafeArea || H.ReelsSafeArea.applies(this.stageRatio());
     }
 
     buildVisibility(host) {
@@ -257,6 +278,7 @@
       this.renderVisibility();
       this.renderPresets();
       this.renderSpec();
+      this.renderReels();
       if (this.o.onRefresh) this.o.onRefresh();
     }
     renderVisibility() {
@@ -362,6 +384,7 @@
       this.fieldCache.clear();
       this.layoutStage();
       this.renderSpec();
+      this.renderReels();
     }
     status(text) { if (this.o.onStatus) this.o.onStatus(text); }
 
@@ -410,14 +433,109 @@
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, W, Hh);
       const render = this.o.previewRenderer(this);
-      this.boxes = composeHud(ctx, W, Hh, this.settings, this.model, render);
+      // 1.9: the Reels safe area is drawn on this stage only (never in the floating preview or the export).
+      const reels = !!this.settings.showsReelsSafeArea && H.ReelsSafeArea.applies(this.stageRatio());
+      if (reels) H.ReelsSafeArea.drawGuide(ctx, W, Hh, dpr);
+      // 1.9: at or after the surfacing no field is drawn (their switches are kept).
+      this.hudHidden = this.hidesHud();
+      this.boxes = this.hudHidden ? [] : composeHud(ctx, W, Hh, this.settings, this.model, render);
       for (const b of this.boxes) b.hitPad = LARGE_IDS.has(b.id) ? 0 : HIT_PADDING * dpr;
       this.dpr = dpr;
+      this.reelsOutside = reels ? H.ReelsSafeArea.outside(this.boxes, W, Hh, 0.5 * dpr) : [];
+      if (this.reelsOutside.length) H.ReelsSafeArea.drawWarnings(ctx, this.reelsOutside, dpr);
+      this.describeCanvas(reels);
       if (this.editing) {
         ctx.save(); ctx.scale(1, 1);
-        H.drawEditorMarks(ctx, W, Hh, this.boxes, this.settings, this.selected);
+        H.drawEditorMarks(ctx, W, Hh, this.boxes, this.settings, this.selected, !!this.o.resizer && this.o.resizer.id === this.selected);
         ctx.restore();
       }
+      this.placeHandles(dpr);
+    }
+    hidesHud() { return !!(this.o.hidesHud && this.o.hidesHud(this)); }
+    /** What the canvas shows, for screen readers (1.9). */
+    describeCanvas(reels) {
+      const title = (id) => this.model.items.find((i) => i.id === id)?.title || id;
+      const text = 'HUD 預覽' + (this.hudHidden ? '｜出水後已隱藏所有數據' : '') + (reels ? '｜Reels 安全區' : '')
+        + (this.reelsOutside.length ? `｜超出 Reels 安全區：${this.reelsOutside.map((b) => title(b.id)).join('、')}` : '');
+      if (this.canvasText !== text) { this.canvasText = text; this.canvas.setAttribute('aria-label', text); }
+    }
+    /** 1.9: the handles around the selected depth chart while editing, on its (rotated) frame. */
+    placeHandles(dpr) {
+      if (!this.handles.length) return;
+      const id = this.o.resizer.id;
+      const box = this.editing && this.selected === id ? this.boxes.find((b) => b.id === id) : null;
+      const key = box ? [box.cx, box.cy, box.halfW * box.k, box.halfH * box.k, box.angle, dpr].join('|') : '';
+      if (key === this.handleKey) return;
+      this.handleKey = key;
+      if (!box) { this.handles.forEach((n) => { n.hidden = true; }); return; }
+      const degrees = box.angle * 180 / Math.PI;
+      const center = { x: box.cx / dpr, y: box.cy / dpr }, size = { w: box.halfW * 2 * box.k / dpr, h: box.halfH * 2 * box.k / dpr };
+      H.RESIZE_HANDLES.forEach((h, i) => {
+        const p = H.HUDResize.point(h, center, size, degrees), node = this.handles[i];
+        node.style.transform = `translate(${p.x - 15}px, ${p.y - 15}px) rotate(${degrees}deg)`;
+        // The arrow follows the rotated direction.
+        const turn = ((Math.atan2(h.dy, h.dx) * 180 / Math.PI + degrees) % 180 + 180) % 180;
+        node.style.cursor = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][Math.round(turn / 45) % 4];
+        node.hidden = false;
+      });
+    }
+    bindHandles() {
+      const resizer = this.o.resizer;
+      this.handles.forEach((node, i) => {
+        const handle = H.RESIZE_HANDLES[i];
+        node.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+        node.addEventListener('pointerdown', (e) => {
+          if (!this.editing || this.resizing || this.drag || this.pinch || (e.pointerType === 'mouse' && e.button !== 0)) return;
+          e.preventDefault();
+          const r = this.canvas.getBoundingClientRect();
+          this.resizing = { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, frame: { w: r.width, h: r.height }, moved: false,
+            transform: { ...this.settings.transforms[resizer.id] }, point: { ...this.settings.positions[resizer.id] } };
+          node.setPointerCapture(e.pointerId);
+        });
+        node.addEventListener('pointermove', (e) => {
+          const s = this.resizing;
+          if (!s || s.pointerId !== e.pointerId) return;
+          const t = { x: e.clientX - s.sx, y: e.clientY - s.sy };
+          if (!s.moved && Math.abs(t.x) < 0.5 && Math.abs(t.y) < 0.5) return;
+          s.moved = true;
+          const next = resizer.apply(handle, s.transform, s.point, t, s.frame, this.settings.fontScale);
+          this.settings.transforms[resizer.id] = next.transform;
+          this.settings.positions[resizer.id] = next.point;
+          this.requestDraw();
+        });
+        const end = (e) => {
+          const s = this.resizing;
+          if (!s || s.pointerId !== e.pointerId) return;
+          this.resizing = null;
+          try { node.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+          if (s.moved) this.changed();
+        };
+        node.addEventListener('pointerup', end);
+        node.addEventListener('pointercancel', end);
+      });
+    }
+    /**
+     * 1.9: two fingers on the selected depth chart scale it with its ratio (the same 大小 as the
+     * slider and the corner handles). The first finger starts on the chart; the drag it began stops.
+     */
+    startPinch(e) {
+      const resizer = this.o.resizer, d = this.drag;
+      if (!resizer || !d || d.id !== resizer.id || d.pointerId === e.pointerId || e.pointerType !== 'touch' || this.pinch) return false;
+      this.pinch = { a: { id: d.pointerId, x: d.x, y: d.y }, b: { id: e.pointerId, x: e.clientX, y: e.clientY }, scale: this.settings.transforms[resizer.id].scale };
+      this.pinch.distance = Math.max(1, Math.hypot(this.pinch.a.x - this.pinch.b.x, this.pinch.a.y - this.pinch.b.y));
+      this.drag = null;
+      this.canvas.classList.remove('dragging');
+      this.canvas.setPointerCapture(e.pointerId);
+      return true;
+    }
+    movePinch(e) {
+      const p = this.pinch, f = p.a.id === e.pointerId ? p.a : p.b.id === e.pointerId ? p.b : null;
+      if (!f) return;
+      f.x = e.clientX; f.y = e.clientY;
+      const id = this.o.resizer.id;
+      const scale = H.clamp(p.scale * Math.hypot(p.a.x - p.b.x, p.a.y - p.b.y) / p.distance, 0.3, 3);
+      this.settings.transforms[id] = { ...this.settings.transforms[id], scale };
+      this.requestDraw();
     }
     bindStage() {
       const c = this.canvas;
@@ -425,28 +543,33 @@
       // Touch: block page scrolling only when the finger lands on a HUD field while editing,
       // so the page still scrolls over the rest of the stage.
       c.addEventListener('touchstart', (e) => {
+        if (this.drag || this.pinch) { e.preventDefault(); return; } // 1.9: a second finger (pinch)
         if (!this.editing || e.touches.length !== 1) return;
         const t = e.touches[0];
         const pt = local(t);
         if (H.hitTest(this.boxes, pt.x, pt.y)) e.preventDefault();
       }, { passive: false });
-      c.addEventListener('touchmove', (e) => { if (this.drag) e.preventDefault(); }, { passive: false });
+      c.addEventListener('touchmove', (e) => { if (this.drag || this.pinch) e.preventDefault(); }, { passive: false });
       c.addEventListener('pointerdown', (e) => {
         if (!this.editing) { if (this.videoFile) this.togglePlay(); return; }
+        if (this.pinch || this.resizing) return;
+        if (this.startPinch(e)) { e.preventDefault(); return; }
         const pt = local(e);
         const id = H.hitTest(this.boxes, pt.x, pt.y);
         if (!id) return;
         e.preventDefault();
         this.select(id);
-        this.drag = { id, sx: e.clientX, sy: e.clientY, origin: { ...this.settings.positions[id] }, moved: false };
+        this.drag = { id, pointerId: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, origin: { ...this.settings.positions[id] }, moved: false };
         c.setPointerCapture(e.pointerId);
         c.classList.add('dragging');
       });
       c.addEventListener('pointermove', (e) => {
+        if (this.pinch) { this.movePinch(e); return; }
         if (!this.drag) {
           if (this.editing) { const pt = local(e); c.style.cursor = H.hitTest(this.boxes, pt.x, pt.y) ? 'grab' : 'default'; }
           return;
         }
+        if (e.pointerId === this.drag.pointerId) { this.drag.x = e.clientX; this.drag.y = e.clientY; }
         const r = c.getBoundingClientRect();
         const dx = e.clientX - this.drag.sx, dy = e.clientY - this.drag.sy;
         if (!this.drag.moved && Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
@@ -457,6 +580,12 @@
         this.requestDraw();
       });
       const end = (e) => {
+        if (this.pinch) {
+          if (e.pointerId !== this.pinch.a.id && e.pointerId !== this.pinch.b.id) return;
+          this.pinch = null;
+          this.changed();
+          return;
+        }
         if (!this.drag) return;
         const moved = this.drag.moved;
         this.drag = null;
@@ -466,6 +595,7 @@
       };
       c.addEventListener('pointerup', end);
       c.addEventListener('pointercancel', end);
+      this.bindHandles();
       const v = this.video;
       // Playback loop (V11.0 fix for iPhone Safari): one HUD redraw per shown video frame
       // (requestVideoFrameCallback, else animation frames). A frame that fails to draw is skipped
@@ -573,6 +703,7 @@
         const fill = Math.max(W / v.videoWidth, Hh / v.videoHeight);
         try { ctx.drawImage(v, (W - v.videoWidth * fill) / 2, (Hh - v.videoHeight * fill) / 2, v.videoWidth * fill, v.videoHeight * fill); } catch (_) { /* ignore */ }
       }
+      if (this.hidesHud()) return; // 1.9: 出水後隱藏所有數據
       composeHud(ctx, W, Hh, this.settings, this.model, this.o.previewRenderer(this));
     }
     /** 「預覽影像」 button for a section header (shown in the 手機版 layout). */

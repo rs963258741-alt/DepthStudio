@@ -300,7 +300,7 @@
   /* ---------------- Settings, presets (預設1／預設2) ---------------- */
   /**
    * A HUD settings schema: { items:[{id,title}], positions, visibility, originalColor(id),
-   * extraDefaults:{...}, sanitizeExtra(result, src) }.
+   * extraDefaults:{...}, sanitizeExtra(result, src), sanitizeTransform(id, result, src) (optional) }.
    */
   function makeSettingsModel(schema) {
     const ids = schema.items.map((i) => i.id);
@@ -321,6 +321,8 @@
         const t = src.transforms && src.transforms[id];
         r.transforms[id] = t && Number.isFinite(t.scale) && Number.isFinite(t.rotation)
           ? { scale: clamp(t.scale, 0.3, 3), rotation: ((t.rotation % 360) + 360) % 360 } : { scale: 1, rotation: 0 };
+        // 1.9: an item's own width / height (the depth chart only; other items never keep them).
+        if (t && schema.sanitizeTransform) schema.sanitizeTransform(id, r.transforms[id], t);
         const v = src.visibility && src.visibility[id];
         r.visibility[id] = typeof v === 'boolean' ? v : (d.visibility[id] ?? true);
         const st = src.styles && src.styles[id];
@@ -423,15 +425,22 @@
    * where (0,0) is the field's top-left and (w,h) its size; the canvas is scaled by `k` (the
    * field's size × HUD font size) for sharpness. Shadows (glow, dark shadow, 陰影) are drawn
    * by `paint` itself through `shadowPass`.
+   *
+   * `maxPixels` (1.9, the depth chart, which can be stretched far beyond the frame): a field over
+   * this size is drawn at a lower resolution and placed at its full size, because browsers refuse
+   * larger canvases (iPhone Safari: 16.7 MP, 16384 px a side). Smaller fields are not affected.
    */
-  function renderField(w, h, k, margin, paint) {
+  const MAX_CANVAS_SIDE = 16384;
+  function renderField(w, h, k, margin, paint, maxPixels) {
     const pad = Math.ceil(margin * k) + 2;
-    const canvas = makeCanvas(w * k + pad * 2, h * k + pad * 2);
+    const fw = w * k + pad * 2, fh = h * k + pad * 2;
+    const res = maxPixels ? Math.min(1, Math.sqrt(maxPixels / (fw * fh)), MAX_CANVAS_SIDE / Math.max(fw, fh)) : 1;
+    const canvas = makeCanvas(res < 1 ? Math.floor(fw * res) : fw, res < 1 ? Math.floor(fh * res) : fh);
     const ctx = contextOf(canvas);
     if (!ctx) return { canvas: makeCanvas(1, 1), w, h, k, pad: 0 }; // skipped this frame, not an error
-    ctx.setTransform(k, 0, 0, k, pad, pad);
-    paint(ctx, k);
-    return { canvas, w, h, k, pad };
+    ctx.setTransform(k * res, 0, 0, k * res, pad * res, pad * res);
+    paint(ctx, k * res);
+    return { canvas, w, h, k, pad, res };
   }
   /**
    * Draws `draw(ctx)` once per shadow (shadow only, the shape itself is moved out of view) and
@@ -589,7 +598,7 @@
    * A drawn field (chart, gauge): static part rendered once with its glow and 陰影, plus a
    * `live(ctx)` layer drawn every frame in field coordinates.
    */
-  function renderGraphic(w, h, k, unit, style, glow, paintStatic) {
+  function renderGraphic(w, h, k, unit, style, glow, paintStatic, maxPixels) {
     const pt = pointOf(unit);
     return renderField(w, h, k, 20 * pt * 2, (ctx, kk) => {
       const ds = dropShadowSpec(style, pt);
@@ -598,7 +607,7 @@
       if (glow) { ctx.shadowColor = glow.color; ctx.shadowBlur = glow.blur * 2 * kk; }
       paintStatic(ctx);
       ctx.restore();
-    });
+    }, maxPixels);
   }
 
   /** Field cache (each field is redrawn only when its content changes). */
@@ -644,7 +653,9 @@
     ctx.globalAlpha = opacity;
     ctx.translate(cx, cy);
     ctx.rotate(rotationDeg * Math.PI / 180);
-    ctx.drawImage(field.canvas, -field.w * field.k / 2 - field.pad, -field.h * field.k / 2 - field.pad);
+    const left = -field.w * field.k / 2 - field.pad, top = -field.h * field.k / 2 - field.pad;
+    if (field.res < 1) ctx.drawImage(field.canvas, left, top, field.canvas.width / field.res, field.canvas.height / field.res);
+    else ctx.drawImage(field.canvas, left, top);
     if (live) {
       ctx.scale(field.k, field.k);
       ctx.translate(-field.w / 2, -field.h / 2);
@@ -674,8 +685,11 @@
     ctx.font = fnt; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y);
   }
 
-  /** Editor marks on the preview: the selected field's dashed outline and snap guides. */
-  function drawEditorMarks(ctx, W, H, boxes, settings, selected) {
+  /**
+   * Editor marks on the preview: the selected field's dashed outline and snap guides. 1.9: the item
+   * with resize handles (`exact`) has a solid frame exactly on its box, where the handles sit.
+   */
+  function drawEditorMarks(ctx, W, H, boxes, settings, selected, exact = false) {
     const sel = boxes.find((b) => b.id === selected);
     if (!sel) return;
     const p = settings.positions[selected];
@@ -686,11 +700,125 @@
     if (p && isCentered(p.x)) { ctx.beginPath(); ctx.moveTo(W / 2, 0); ctx.lineTo(W / 2, H); ctx.stroke(); }
     if (p && isCentered(clamp(p.y + settings.verticalOffset, 0, 100))) { ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke(); }
     ctx.translate(sel.cx, sel.cy); ctx.rotate(sel.angle);
-    const hw = sel.halfW * sel.k + 5, hh = sel.halfH * sel.k + 5;
-    ctx.strokeStyle = css(withAlpha(COLORS.cyan, 0.9)); ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+    const margin = exact ? 0 : 5;
+    const hw = sel.halfW * sel.k + margin, hh = sel.halfH * sel.k + margin;
+    ctx.strokeStyle = css(withAlpha(COLORS.cyan, 0.9)); ctx.lineWidth = 1; ctx.setLineDash(exact ? [] : [4, 3]);
     ctx.strokeRect(-hw, -hh, hw * 2, hh * 2);
     ctx.restore();
   }
+
+  /* ---------------- 1.9 Resize handles (HUDResize.swift) ---------------- */
+  /** Edge midpoints change one side, corners keep the ratio. dx, dy: direction in the box's own axes. */
+  const RESIZE_HANDLES = [
+    { id: 'left', dx: -1, dy: 0, title: '左邊（調整寬度）' }, { id: 'right', dx: 1, dy: 0, title: '右邊（調整寬度）' },
+    { id: 'top', dx: 0, dy: -1, title: '上邊（調整高度）' }, { id: 'bottom', dx: 0, dy: 1, title: '下邊（調整高度）' },
+    { id: 'topLeft', dx: -1, dy: -1, title: '左上角（等比例）' }, { id: 'topRight', dx: 1, dy: -1, title: '右上角（等比例）' },
+    { id: 'bottomLeft', dx: -1, dy: 1, title: '左下角（等比例）' }, { id: 'bottomRight', dx: 1, dy: 1, title: '右下角（等比例）' },
+  ];
+  const HUDResize = {
+    handle(id) { return RESIZE_HANDLES.find((h) => h.id === id) || null; },
+    /** A screen translation in the box's own axes (the box is rotated by `degrees`, clockwise). */
+    local(t, degrees) {
+      const a = degrees * Math.PI / 180;
+      return { x: t.x * Math.cos(a) + t.y * Math.sin(a), y: -t.x * Math.sin(a) + t.y * Math.cos(a) };
+    },
+    /** A vector in the box's own axes on screen. */
+    screen(v, degrees) {
+      const a = degrees * Math.PI / 180;
+      return { x: v.x * Math.cos(a) - v.y * Math.sin(a), y: v.x * Math.sin(a) + v.y * Math.cos(a) };
+    },
+    /**
+     * Dragging `handle` by a screen `translation` from a box of shown `size` {w, h}. Edges: one side
+     * follows, the opposite side stays, within `min`…`max`. Corners: the ratio stays; the factor is
+     * kept within `factors`. Returns { size, shift (of the centre on screen), factor }.
+     */
+    resize(handle, size, degrees, translation, min, max, factors = [0, Infinity]) {
+      if (!(size.w > 0 && size.h > 0)) return { size, shift: { x: 0, y: 0 }, factor: 1 };
+      const move = this.local(translation, degrees);
+      const next = { ...size };
+      let factor = 1;
+      if (handle.dx && handle.dy) {
+        const tw = size.w + handle.dx * move.x, th = size.h + handle.dy * move.y;
+        factor = Math.max(0.01, clamp((tw * size.w + th * size.h) / (size.w * size.w + size.h * size.h), factors[0], factors[1]));
+        next.w = size.w * factor; next.h = size.h * factor;
+      } else if (handle.dx) next.w = clamp(size.w + handle.dx * move.x, min.w, max.w);
+      else next.h = clamp(size.h + handle.dy * move.y, min.h, max.h);
+      return { size: next, factor, shift: this.screen({ x: (next.w - size.w) / 2 * handle.dx, y: (next.h - size.h) / 2 * handle.dy }, degrees) };
+    },
+    /** A handle's place on screen for a box centred at `center`. */
+    point(handle, center, size, degrees) {
+      const o = this.screen({ x: size.w / 2 * handle.dx, y: size.h / 2 * handle.dy }, degrees);
+      return { x: center.x + o.x, y: center.y + o.y };
+    },
+    corners(center, size, degrees) {
+      return ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'].map((id) => this.point(this.handle(id), center, size, degrees));
+    },
+  };
+
+  /* ---------------- 1.9 Reels safe area (ReelsSafeArea.swift) ---------------- */
+  /**
+   * What Instagram covers on an ordinary (not ad) 9:16 Reel, in pixels of a 1080×1920 frame. The free
+   * area is an L: the like / comment / share buttons only start about halfway down, so the upper part
+   * is almost the full width. The strictest of the measured layouts (none is published by Instagram;
+   * Meta's 14 % / 35 % / 6 % rectangle is its rule for ads). `left` and `right` also cover the sides a
+   * taller phone crops. An editing aid only: never in the export. Same numbers in all three apps.
+   */
+  const ReelsSafeArea = {
+    top: 250 / 1920, bottom: 420 / 1920, left: 70 / 1080, right: 55 / 1080, ratio: 9 / 16,
+    rail: 200 / 1080, railTop: 860 / 1920,
+    title: '顯示 Reels 安全區', warningColor: 'rgb(255,148,26)',
+    otherRatioHint: 'Reels 安全區適用 9:16 直式畫面；請把輸出版型選為 9:16 或使用直式影片。不會自動裁切或改變輸出尺寸。',
+    help: '依 Instagram Reels 一般貼文的 9:16 畫面標示不會被介面遮住的範圍：避開頂部標題、底部帳號與說明文字，以及右下方的按讚、留言、分享按鈕（所以是 L 形）。超出的欄位以橘色外框提醒，仍可自由拖曳。只在編輯時顯示，不會輸出到影片。',
+    /** True for a 9:16 frame (within 1 %). */
+    applies(ratio) { return Number.isFinite(ratio) && Math.abs(ratio - this.ratio) <= this.ratio * 0.01; },
+    /** The outer rectangle; the button column (`notch`) is cut out of its lower right corner. */
+    rect(w, h) { return { x: w * this.left, y: h * this.top, w: w * (1 - this.left - this.right), h: h * (1 - this.top - this.bottom) }; },
+    /** The inner corner of the L: right of `x` and below `y` are Instagram's buttons. */
+    notch(w, h) { return { x: w * (1 - this.rail), y: h * this.railTop }; },
+    /** The L's six corners, clockwise from the top left. */
+    outline(w, h) {
+      const r = this.rect(w, h), n = this.notch(w, h), right = r.x + r.w, bottom = r.y + r.h;
+      return [[r.x, r.y], [right, r.y], [right, n.y], [n.x, n.y], [n.x, bottom], [r.x, bottom]].map(([x, y]) => ({ x, y }));
+    },
+    /** True when the whole rotated box is inside the L (half a point of slack; `slack` in pixels). */
+    contains(center, size, degrees, w, h, slack = 0.5) {
+      const r = this.rect(w, h), n = this.notch(w, h), c = HUDResize.corners(center, size, degrees);
+      if (!c.every((p) => p.x >= r.x - slack && p.x <= r.x + r.w + slack && p.y >= r.y - slack && p.y <= r.y + r.h + slack)) return false;
+      // The part of the box right of the notch (its corners, and where its edges cross) must be above it.
+      const x = n.x + slack, y = n.y + slack;
+      return c.every((p, i) => {
+        const q = c[(i + 1) % 4];
+        if (p.x > x && p.y > y) return false;
+        return (p.x > x) === (q.x > x) || p.y + (q.y - p.y) * (x - p.x) / (q.x - p.x) <= y;
+      });
+    },
+    /** Boxes from `placeField` that are not completely inside. */
+    outside(boxes, w, h, slack) {
+      return boxes.filter((b) => !this.contains({ x: b.cx, y: b.cy }, { w: b.halfW * 2 * b.k, h: b.halfH * 2 * b.k }, b.angle * 180 / Math.PI, w, h, slack));
+    },
+    /** The thin frame with a translucent mask outside it (`s`: canvas pixels per CSS px). */
+    drawGuide(ctx, w, h, s) {
+      const r = this.rect(w, h), shape = this.outline(w, h);
+      const trace = () => { shape.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); };
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, 0, w, h); trace();
+      ctx.fillStyle = 'rgba(0,0,0,0.42)'; ctx.fill('evenodd');
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = s; ctx.setLineDash([5 * s, 3 * s]); ctx.beginPath(); trace(); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = font(600, 9 * s, 'standard'); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText('Reels 安全區', r.x + 6 * s, r.y + 4 * s);
+      ctx.restore();
+    },
+    drawWarnings(ctx, boxes, s) {
+      for (const b of boxes) {
+        ctx.save();
+        ctx.translate(b.cx, b.cy); ctx.rotate(b.angle);
+        ctx.strokeStyle = this.warningColor; ctx.lineWidth = 1.5 * s;
+        ctx.strokeRect(-b.halfW * b.k, -b.halfH * b.k, b.halfW * 2 * b.k, b.halfH * 2 * b.k);
+        ctx.restore();
+      }
+    },
+  };
+
   /**
    * The field under (px, py): a field whose own frame contains the point wins (topmost first);
    * otherwise the nearest field whose extra touch area (box.hitPad, device px; 18 pt for text
@@ -723,5 +851,6 @@
     clock, durationText, progressLabel, ExportNaming, readJSON, writeJSON, removeKey, makeSettingsModel,
     makeCanvas, textWidth, fontMetrics, fillTracked, renderField, renderText, renderLabeledText, renderIdentity, renderGraphic, dropShadowSpec,
     FieldCache, releaseCanvas, placeField, line, dot, label, drawEditorMarks, hitTest, hasLetterSpacing,
+    RESIZE_HANDLES, HUDResize, ReelsSafeArea,
   };
 });
