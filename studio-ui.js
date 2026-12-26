@@ -179,7 +179,7 @@
             el('button', { type: 'button', class: 'secondary mini', id: `${p}StyleApplyAll`, onclick: () => this.applyStyleToAll() }, '套用到所有欄位'),
             this.styleResetBtn)),
         this.sOpacity.row, this.sFont.row, this.sOffset.row,
-        this.buildSwitches(),
+        ...this.buildSwitches(),
         el('div', { class: 'actions' },
           el('button', { type: 'button', id: `${p}ResetLayout`, onclick: () => { this.settings = this.model.restoreDefaultPositions(this.settings); this.changed(); this.status(this.model.savedSlots().includes(1) ? '已恢復預設1 的位置、大小與角度。' : '所有 HUD 項目已恢復原廠位置、大小與角度。'); } }, '恢復預設位置'),
           el('button', { type: 'button', class: 'secondary', id: `${p}ResetAppearance`, onclick: () => this.resetAppearance() }, '重設外觀')),
@@ -187,19 +187,10 @@
         el('p', { class: 'snap-note help', text: '排版模式開啟時，直接拖曳預覽中的任一 HUD 欄位；位置會依畫面比例儲存，項目中心會吸附到畫面正中央（依目前版型）及其他可見欄位。' }));
     }
 
-    /** 1.9: the global switches of 03 (the mode's own ones first, then the Reels safe area). */
+    /** 1.9: the mode's own switches for the whole HUD in 03 (an empty list when it has none). */
     buildSwitches() {
-      const p = this.o.prefix, R = H.ReelsSafeArea;
-      this.reelsToggle = el('input', { type: 'checkbox', id: `${p}ReelsSafeArea`, onchange: (e) => this.setSetting('showsReelsSafeArea', e.target.checked) });
-      this.reelsHint = el('p', { class: 'warn-text', id: `${p}ReelsRatioHint`, hidden: true, text: R.otherRatioHint });
-      return el('div', { class: 'switches', id: `${p}Switches` }, ...clean(this.o.extraSwitches ? this.o.extraSwitches() : null),
-        el('label', { class: 'toggle-row' }, this.reelsToggle, el('span', { text: R.title })),
-        el('p', { class: 'sub tight help', text: R.help }), this.reelsHint);
-    }
-    renderReels() {
-      if (!this.reelsToggle) return;
-      this.reelsToggle.checked = !!this.settings.showsReelsSafeArea;
-      this.reelsHint.hidden = !this.settings.showsReelsSafeArea || H.ReelsSafeArea.applies(this.stageRatio());
+      const switches = clean(this.o.extraSwitches ? this.o.extraSwitches() : null);
+      return switches.length ? [el('div', { class: 'switches', id: `${this.o.prefix}Switches` }, ...switches)] : [];
     }
 
     buildVisibility(host) {
@@ -278,7 +269,6 @@
       this.renderVisibility();
       this.renderPresets();
       this.renderSpec();
-      this.renderReels();
       if (this.o.onRefresh) this.o.onRefresh();
     }
     renderVisibility() {
@@ -384,7 +374,6 @@
       this.fieldCache.clear();
       this.layoutStage();
       this.renderSpec();
-      this.renderReels();
     }
     status(text) { if (this.o.onStatus) this.o.onStatus(text); }
 
@@ -433,17 +422,12 @@
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, W, Hh);
       const render = this.o.previewRenderer(this);
-      // 1.9: the Reels safe area is drawn on this stage only (never in the floating preview or the export).
-      const reels = !!this.settings.showsReelsSafeArea && H.ReelsSafeArea.applies(this.stageRatio());
-      if (reels) H.ReelsSafeArea.drawGuide(ctx, W, Hh, dpr);
       // 1.9: at or after the surfacing no field is drawn (their switches are kept).
       this.hudHidden = this.hidesHud();
       this.boxes = this.hudHidden ? [] : composeHud(ctx, W, Hh, this.settings, this.model, render);
       for (const b of this.boxes) b.hitPad = LARGE_IDS.has(b.id) ? 0 : HIT_PADDING * dpr;
       this.dpr = dpr;
-      this.reelsOutside = reels ? H.ReelsSafeArea.outside(this.boxes, W, Hh, 0.5 * dpr) : [];
-      if (this.reelsOutside.length) H.ReelsSafeArea.drawWarnings(ctx, this.reelsOutside, dpr);
-      this.describeCanvas(reels);
+      this.describeCanvas();
       if (this.editing) {
         ctx.save(); ctx.scale(1, 1);
         H.drawEditorMarks(ctx, W, Hh, this.boxes, this.settings, this.selected, !!this.o.resizer && this.o.resizer.id === this.selected);
@@ -453,10 +437,8 @@
     }
     hidesHud() { return !!(this.o.hidesHud && this.o.hidesHud(this)); }
     /** What the canvas shows, for screen readers (1.9). */
-    describeCanvas(reels) {
-      const title = (id) => this.model.items.find((i) => i.id === id)?.title || id;
-      const text = 'HUD 預覽' + (this.hudHidden ? '｜出水後已隱藏所有數據' : '') + (reels ? '｜Reels 安全區' : '')
-        + (this.reelsOutside.length ? `｜超出 Reels 安全區：${this.reelsOutside.map((b) => title(b.id)).join('、')}` : '');
+    describeCanvas() {
+      const text = 'HUD 預覽' + (this.hudHidden ? '｜出水後已隱藏所有數據' : '');
       if (this.canvasText !== text) { this.canvasText = text; this.canvas.setAttribute('aria-label', text); }
     }
     /** 1.9: the handles around the selected depth chart while editing, on its (rotated) frame. */

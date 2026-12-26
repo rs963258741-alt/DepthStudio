@@ -417,9 +417,8 @@
     items: HUD_ITEMS,
     positions: DEFAULT_POSITIONS,
     visibility: DEFAULT_VISIBILITY,
-    extraDefaults: { displayName: 'name', country: 'chinesetaipei', discipline: 'DYNB', showsReelsSafeArea: false },
+    extraDefaults: { displayName: 'name', country: 'chinesetaipei', discipline: 'DYNB' },
     sanitizeExtra(r, src) {
-      r.showsReelsSafeArea = src.showsReelsSafeArea === true; // 1.9 「顯示 Reels 安全區」
       r.displayName = typeof src.displayName === 'string' ? Array.from(src.displayName).slice(0, 30).join('') : 'name';
       r.country = COUNTRIES.includes(src.country) ? src.country : 'chinesetaipei';
       r.discipline = DISCIPLINES.includes(src.discipline) ? src.discipline : 'DYNB';
