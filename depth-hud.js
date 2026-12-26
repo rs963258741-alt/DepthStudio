@@ -10,8 +10,8 @@
   const styleKey = (s) => JSON.stringify(s);
 
   /** Static part of the depth profile chart (grid, labels, curve) with its glow and 陰影. */
-  function depthChartField(samples, maximumDepth, w, h, unit, k, style) {
-    const g = new D.DepthProfileGeometry(samples, maximumDepth, w, h, unit);
+  function depthChartField(samples, maximumDepth, w, h, unit, k, style, reference, maxPixels) {
+    const g = new D.DepthProfileGeometry(samples, maximumDepth, w, h, unit, reference);
     const pt = g.point;
     const curveColor = H.css(H.accent(style, C.chartCyan));
     const gridColor = H.css(H.accent(style, C.gridLine));
@@ -22,15 +22,15 @@
       for (const depth of g.depthGrid) {
         const y = g.y(depth);
         H.line(ctx, [{ x: plot.minX, y }, { x: plot.maxX, y }], gridColor, 0.7 * pt, dash, 'butt');
-        H.label(ctx, `${Math.round(depth)}m`, w * 0.06, y, H.font(600, g.depthLabelFont, 'standard'), H.css(H.styleText(style, H.CHART.depthLabel)));
+        H.label(ctx, `${Math.round(depth)}m`, g.depthLabelX, y, H.font(600, g.depthLabelFont, 'standard'), H.css(H.styleText(style, H.CHART.depthLabel)));
       }
       for (let part = 1; part <= 3; part++) {
         const x = plot.minX + part / 3 * plot.width;
         H.line(ctx, [{ x, y: plot.minY }, { x, y: plot.maxY }], gridColor, 0.7 * pt, dash, 'butt');
-        H.label(ctx, g.timeLabel(part), x, h * 0.91, H.font(600, g.timeLabelFont, 'monospaced'), H.css(H.styleText(style, H.CHART.timeLabel)));
+        H.label(ctx, g.timeLabel(part), x, g.timeLabelY, H.font(600, g.timeLabelFont, 'monospaced'), H.css(H.styleText(style, H.CHART.timeLabel)));
       }
       H.line(ctx, g.curve, curveColor, 2 * pt);
-    });
+    }, maxPixels);
     return { field, g, curveColor, glow };
   }
 
@@ -143,7 +143,8 @@
   /**
    * Field renderer for one frame. `data`: { samples (sorted), maximumDepth, deviceName,
    * reading (or null), cache, flag, plan (1.8.1 宣告深度／Early Turn), hiddenIds (1.8: fields
-   * without a source, e.g. water temperature of the manual nodes) }.
+   * without a source, e.g. water temperature of the manual nodes), maxChartPixels (1.9: the
+   * largest chart canvas) }.
    */
   function makeRenderer(settings, data) {
     const cache = data.cache;
@@ -160,9 +161,10 @@
       }
       if (id === 'profileBlock') {
         if (data.samples.length < 2) return null;
-        const w = W * 0.91, h = Hh * 0.18;
-        const chart = cache.get(`chart|${data.samplesKey}|${data.maximumDepth}|${w}|${h}|${unit}|${k}|${sk}`,
-          () => depthChartField(data.samples, data.maximumDepth, w, h, unit, k, style));
+        // 1.9: the chart's own width and height (default 0.91 × 0.18 of the frame).
+        const { w, h } = D.DepthProfileBox.size(settings.transforms.profileBlock, W, Hh);
+        const chart = cache.get(`chart|${data.samplesKey}|${data.maximumDepth}|${W}|${Hh}|${w}|${h}|${unit}|${k}|${sk}`,
+          () => depthChartField(data.samples, data.maximumDepth, w, h, unit, k, style, D.DepthProfileBox.reference(W, Hh), data.maxChartPixels || 16e6));
         const g = chart.g;
         const at = reading ? (reading.markerSeconds ?? reading.elapsedSeconds) : null;
         const live = reading && at >= g.first && at <= g.last ? (ctx) => {

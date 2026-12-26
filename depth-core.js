@@ -32,6 +32,24 @@
   const DIVE_TYPES = ['CWTB', 'CNF', 'CWT', 'FIM', 'VWT', 'DPV'];
   /* 1.7.1: 「中華民國」 was removed; a saved 'roc' falls back to 中華台北. */
   const COUNTRIES = ['hongkong', 'china', 'southkorea', 'malaysia', 'japan', 'chinesetaipei'];
+  /**
+   * 1.9 (DepthProfileBox): the depth chart's own width and height as fractions of the frame, before
+   * 字體大小 × 大小. Settings without them keep the size the chart always had (0.91 × 0.18), so the
+   * old 大小 is not applied twice. One side may be 0.5–3 times its default.
+   */
+  const DepthProfileBox = {
+    id: 'profileBlock',
+    defaultWidth: 0.91, defaultHeight: 0.18, minimumFactor: 0.5, maximumFactor: 3,
+    get widthRange() { return [this.defaultWidth * this.minimumFactor, this.defaultWidth * this.maximumFactor]; },
+    get heightRange() { return [this.defaultHeight * this.minimumFactor, this.defaultHeight * this.maximumFactor]; },
+    clampedWidth(v) { return Number.isFinite(v) ? clamp(v, ...this.widthRange) : this.defaultWidth; },
+    clampedHeight(v) { return Number.isFinite(v) ? clamp(v, ...this.heightRange) : this.defaultHeight; },
+    /** { width, height } fractions of a transform (the defaults when not set). */
+    fractions(t) { return { width: this.clampedWidth(t && t.width), height: this.clampedHeight(t && t.height) }; },
+    size(t, W, H) { const f = this.fractions(t); return { w: W * f.width, h: H * f.height }; },
+    /** The default size: the label column and the time row keep it when the box is stretched. */
+    reference(W, H) { return { w: W * this.defaultWidth, h: H * this.defaultHeight }; },
+  };
   const HUD_SCHEMA = {
     storageKey: 'depthstudio.web.hud-settings.v2',
     presetKeys: { 1: 'depthstudio.web.hud-default-layout.v1', 2: 'depthstudio.web.hud-layout-preset2.v1' },
@@ -42,12 +60,20 @@
       tempValue: { x: 82, y: 18 }, speedValue: { x: 82, y: 74 }, profileBlock: { x: 50, y: 89 }, depthGauge: { x: 86, y: 46 },
     },
     visibility: { identityGroup: true, depthValue: true, elapsedValue: true, tempValue: true, speedValue: true, profileBlock: true, depthGauge: true },
-    extraDefaults: { displayName: 'name', country: 'chinesetaipei', divingType: 'CWTB', gaugeMirrored: false },
+    extraDefaults: { displayName: 'name', country: 'chinesetaipei', divingType: 'CWTB', gaugeMirrored: false, hidesAfterSurfacing: false, showsReelsSafeArea: false },
     sanitizeExtra(r, src) {
       r.displayName = typeof src.displayName === 'string' ? Array.from(src.displayName).slice(0, 30).join('') : 'name';
       r.country = COUNTRIES.includes(src.country) ? src.country : 'chinesetaipei';
       r.divingType = DIVE_TYPES.includes(src.divingType) ? src.divingType : 'CWTB';
       r.gaugeMirrored = src.gaugeMirrored === true; // 1.8 「左右鏡像」
+      r.hidesAfterSurfacing = src.hidesAfterSurfacing === true; // 1.9 「出水後隱藏所有數據」
+      r.showsReelsSafeArea = src.showsReelsSafeArea === true; // 1.9 「顯示 Reels 安全區」
+    },
+    /** 1.9: only the depth chart keeps its own width / height, within their limits. */
+    sanitizeTransform(id, r, src) {
+      if (id !== DepthProfileBox.id) return;
+      if (typeof src.width === 'number' && Number.isFinite(src.width)) r.width = DepthProfileBox.clampedWidth(src.width);
+      if (typeof src.height === 'number' && Number.isFinite(src.height)) r.height = DepthProfileBox.clampedHeight(src.height);
     },
     originalColor() { return 'white'; },
   };
@@ -396,10 +422,13 @@
   SyncState.inputLimit = 3600;
 
   /* ---------------- Depth profile geometry ---------------- */
+  /** 1.9: `reference` {w, h} is the chart's default size; the margins (labels) keep it when the box is stretched. */
   class DepthProfileGeometry {
-    constructor(samples, maximumDepth, w, h, unit) {
+    constructor(samples, maximumDepth, w, h, unit, reference = { w, h }) {
       this.samples = samples; this.maximumDepth = maximumDepth; this.w = w; this.h = h; this.unit = unit;
-      this.plot = { x: w * 0.135, y: h * 0.06, width: w * 0.84, height: h * 0.70 };
+      this.plot = { x: reference.w * 0.135, y: reference.h * 0.06, width: Math.max(1, w - reference.w * 0.16), height: Math.max(1, h - reference.h * 0.30) };
+      this.depthLabelX = reference.w * 0.06;
+      this.timeLabelY = h - reference.h * 0.09;
       this.plot.minX = this.plot.x; this.plot.maxX = this.plot.x + this.plot.width;
       this.plot.minY = this.plot.y; this.plot.maxY = this.plot.y + this.plot.height;
       this.first = samples.length ? samples[0].t : 0;
@@ -415,6 +444,65 @@
     get curve() { return this.samples.map((s) => ({ x: this.x(s.t), y: this.y(s.d) })); }
     timeLabel(part) { return timeLabel((this.last - this.first) * part / 3); }
   }
+
+  /**
+   * 1.9 (DepthProfileResize): the depth chart after dragging one of its handles, in settings terms.
+   * `start` {scale, rotation, width?, height?} and `point` {x, y} (percent) at the start of the drag;
+   * `frame` {w, h} and `translation` {x, y} in screen pixels. Returns { transform, point }.
+   */
+  const DepthProfileResize = {
+    scaleRange: [0.3, 3],
+    apply(engine, handle, start, point, translation, frame, fontScale) {
+      if (!(frame.w > 0 && frame.h > 0 && fontScale > 0 && start.scale > 0)) return { transform: { ...start }, point: { ...point } };
+      const B = DepthProfileBox, k = fontScale * start.scale;
+      const base = B.size(start, frame.w, frame.h);
+      const bound = (i) => ({ w: frame.w * B.widthRange[i] * k, h: frame.h * B.heightRange[i] * k });
+      const r = engine.resize(handle, { w: base.w * k, h: base.h * k }, start.rotation, translation, bound(0), bound(1),
+        this.scaleRange.map((v) => v / start.scale));
+      const transform = { ...start };
+      if (handle.dx && handle.dy) transform.scale = clamp(start.scale * r.factor, ...this.scaleRange);
+      else if (handle.dx) transform.width = B.clampedWidth(r.size.w / (frame.w * k));
+      else transform.height = B.clampedHeight(r.size.h / (frame.h * k));
+      return { transform, point: { x: point.x + r.shift.x / frame.w * 100, y: point.y + r.shift.y / frame.h * 100 } };
+    },
+  };
+
+  /* ---------------- 1.9 出水後隱藏所有數據 (DiveSurfacing.swift) ---------------- */
+  const DiveSurfacing = {
+    surfaceDepth: 0.5, holdSeconds: 1, descentDepth: Splitter.startDepth, frameTolerance: 1e-6,
+    switchTitle: '出水後隱藏所有數據',
+    unknownMessage: '尚未確認出水時間，請檢查同步或出水節點',
+    help: '開啟後，從出水時間起整組 HUD 立即消失，影片與原音繼續播放；各欄位的顯示勾選不變。',
+    /**
+     * The surfacing in the log time of one dive: after a descent to at least 1.2 m and the deepest
+     * point, the first sample at 0.5 m or shallower whose shallow stretch lasts at least 1 s or
+     * reaches the end of the log. Only recorded samples count (a gap is never 0 m). Else null.
+     */
+    logTime(unsorted) {
+      const s = unsorted.filter((x) => Number.isFinite(x.t) && Number.isFinite(x.d)).slice().sort((a, b) => a.t - b.t);
+      if (s.length < 2) return null;
+      let deepest = 0;
+      s.forEach((x, i) => { if (x.d > s[deepest].d) deepest = i; });
+      if (!(s[deepest].d >= this.descentDepth)) return null;
+      for (let i = deepest + 1; i < s.length; i++) {
+        if (s[i].d > this.surfaceDepth) continue;
+        let last = i;
+        while (last + 1 < s.length && s[last + 1].d <= this.surfaceDepth) last++;
+        if (last === s.length - 1 || s[last].t - s[i].t >= this.holdSeconds - this.frameTolerance) return s[i].t;
+        i = last;
+      }
+      return null;
+    },
+    /** The watch log's surfacing in video time (`delay`: video time − log time). */
+    videoTime(samples, delay) { const t = this.logTime(samples); return t === null ? null : t + delay; },
+    /** True when a frame at `time` is hidden by a surfacing at `from` (null: never). */
+    hides(time, from) { return Number.isFinite(from) && Number.isFinite(time) && time >= from - this.frameTolerance; },
+    /** "01:12.000" */
+    clock(seconds) {
+      const ms = Math.round(Math.abs(seconds) * 1000);
+      return (seconds < -0.0005 ? '−' : '') + `${pad2(Math.floor(ms / 60000))}:${pad2(Math.floor(ms / 1000) % 60)}.${String(ms % 1000).padStart(3, '0')}`;
+    },
+  };
 
   /* ---------------- Depth gauge geometry (DepthGauge.swift) ---------------- */
   const GAUGE_TABLE = [[10, 1], [20, 2], [30, 5], [40, 5], [50, 5], [60, 10], [80, 10], [100, 10], [120, 20], [150, 25], [200, 20], [300, 50]];
@@ -751,5 +839,7 @@
     normalizedSamples, HUDSpeedFormat, waterCelsius, DATA_SOURCES, MANUAL_REMINDER, MANUAL_FIELDS, depthString, secondsString,
     ManualNodes, ManualProfile, averageSpeeds, logAverageSpeeds, averageSpeedText,
     depthEntry, depthText, NO_PLAN, showsTurn, firstReach, watchPlan, manualPlan,
+    // 1.9
+    DepthProfileBox, DepthProfileResize, DiveSurfacing,
   };
 });
